@@ -141,6 +141,14 @@ public class KeyStoreManager {
             throw new CryptoException(CryptoErrorCode.UNSUPPORTED_CRYPTO, "Ключ пуст");
         }
 
+        if (algorithm == null) {
+            throw new CryptoException(CryptoErrorCode.UNSUPPORTED_CRYPTO, "Алгоритм не указан");
+        }
+        if (rawKeyBytes.length != algorithm.getKeySizeBits() / Byte.SIZE) {
+            throw new CryptoException(CryptoErrorCode.UNSUPPORTED_CRYPTO,
+                    "Длина ключа не соответствует профилю " + algorithm.getName());
+        }
+
         try {
             SecretKey secretKey;
             if (algorithm == CryptoAlgorithm.CHACHA20_POLY1305) {
