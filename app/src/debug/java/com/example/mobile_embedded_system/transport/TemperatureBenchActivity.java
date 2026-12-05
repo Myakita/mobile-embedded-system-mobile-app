@@ -63,7 +63,12 @@ public class TemperatureBenchActivity extends Activity {
         }
         pending = id;
         status.setText("Ожидание ответа термометра");
-        ui.postDelayed(() -> finishRequest(id, "Тайм-аут. Прочитайте состояние термометра."), 12000);
+        ui.postDelayed(() -> {
+            if (id.equals(pending)) {
+                version = -1;
+                finishRequest(id, "Тайм-аут. Прочитайте состояние термометра.");
+            }
+        }, 12000);
         worker.execute(() -> {
             try {
                 connect();
@@ -85,15 +90,27 @@ public class TemperatureBenchActivity extends Activity {
         config.getSecurity().applyTo(options);
         client.setTimeToWait(5000);
         client.connect(options);
-        client.subscribe(ROOT + "reply", 1, (topic, message) -> {
-            JSONObject reply = new JSONObject(new String(message.getPayload(), StandardCharsets.UTF_8));
-            ui.post(() -> {
-                if (!reply.optString("id").equals(pending)) return;
-                version = reply.optLong("version");
-                seconds.setText(String.valueOf(reply.optInt("seconds")));
-                finishRequest(pending, reply.optString("status") + " · версия " + version
-                        + " · период " + reply.optInt("seconds") + " с · RETURN " + reply.optBoolean("returned"));
-            });
+        try {
+            client.subscribe(ROOT + "reply", 1, this::receiveReply);
+        } catch (MqttException failure) {
+            try {
+                client.disconnectForcibly();
+                client.close();
+            } finally {
+                client = null;
+            }
+            throw failure;
+        }
+    }
+
+    private void receiveReply(String topic, MqttMessage message) throws org.json.JSONException {
+        JSONObject reply = new JSONObject(new String(message.getPayload(), StandardCharsets.UTF_8));
+        ui.post(() -> {
+            if (!reply.optString("id").equals(pending)) return;
+            version = reply.optLong("version");
+            seconds.setText(String.valueOf(reply.optInt("seconds")));
+            finishRequest(pending, reply.optString("status") + " · версия " + version
+                    + " · период " + reply.optInt("seconds") + " с · RETURN " + reply.optBoolean("returned"));
         });
     }
 
