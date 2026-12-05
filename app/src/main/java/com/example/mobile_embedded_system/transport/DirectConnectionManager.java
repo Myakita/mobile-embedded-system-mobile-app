@@ -274,7 +274,7 @@ public class DirectConnectionManager {
             LMashPayload payload = command.toLMashPayload(seq, sourceId);
             byte[] bytes = payload.toBytes();
 
-            if (keyId != 0L && keyStoreManager.getProfile(keyId) != null) {
+            if (keyId != 0L) {
                 byte[] encryptedBody = keyStoreManager.encrypt(keyId, bytes);
                 ByteBuffer envelope = ByteBuffer.allocate(1 + 8 + encryptedBody.length);
                 envelope.order(ByteOrder.LITTLE_ENDIAN);

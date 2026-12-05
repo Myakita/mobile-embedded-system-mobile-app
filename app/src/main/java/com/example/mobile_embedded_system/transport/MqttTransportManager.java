@@ -358,7 +358,7 @@ public class MqttTransportManager {
             LMashPayload payload = command.toLMashPayload(nextSequence, sourceId);
             byte[] payloadBytes = payload.toBytes();
 
-            if (keyId != 0L && keyStoreManager.getProfile(keyId) != null) {
+            if (keyId != 0L) {
                 byte[] encryptedBody = keyStoreManager.encrypt(keyId, payloadBytes);
                 ByteBuffer envelope = ByteBuffer.allocate(1 + 8 + encryptedBody.length);
                 envelope.order(ByteOrder.LITTLE_ENDIAN);
