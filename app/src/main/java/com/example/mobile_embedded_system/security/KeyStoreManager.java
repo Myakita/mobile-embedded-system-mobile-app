@@ -220,7 +220,7 @@ public class KeyStoreManager {
             secureRandom.nextBytes(iv);
 
             if (algo == CryptoAlgorithm.AES_128_GCM || algo == CryptoAlgorithm.AES_256_GCM) {
-                GCMParameterSpec spec = new GCMParameterSpec(algo.getTagSizeBytes(), iv);
+                GCMParameterSpec spec = new GCMParameterSpec(algo.getTagSizeBits(), iv);
                 cipher.init(Cipher.ENCRYPT_MODE, secretKey, spec);
             } else if (algo == CryptoAlgorithm.CHACHA20_POLY1305) {
                 IvParameterSpec spec = new IvParameterSpec(iv);
@@ -250,26 +250,31 @@ public class KeyStoreManager {
             throw new CryptoException(CryptoErrorCode.DECRYPTION_FAILED, "Короткий или пустой шифротекст");
         }
 
-        SecretKey secretKey = getKeyFromKeyStore(profile.getKeyAlias(), profile.getAlgorithm());
         CryptoAlgorithm algo = profile.getAlgorithm();
+        if (algo == null) {
+            throw new CryptoException(CryptoErrorCode.UNSUPPORTED_CRYPTO, "Алгоритм профиля не указан");
+        }
+        int ivLength = encryptedPayload[0] & 0xFF;
+        if (ivLength != algo.getIvSizeBytes()) {
+            throw new CryptoException(CryptoErrorCode.DECRYPTION_FAILED, "Некорректная длина IV в пакете");
+        }
+        int cipherTextLen = encryptedPayload.length - 1 - ivLength;
+        if (cipherTextLen < algo.getTagSizeBits() / Byte.SIZE) {
+            throw new CryptoException(CryptoErrorCode.DECRYPTION_FAILED, "В пакете отсутствует полный тег AEAD");
+        }
 
+        SecretKey secretKey = getKeyFromKeyStore(profile.getKeyAlias(), algo);
         try {
-            int ivLength = encryptedPayload[0] & 0xFF;
-            if (ivLength <= 0 || ivLength > 32 || (1 + ivLength) >= encryptedPayload.length) {
-                throw new CryptoException(CryptoErrorCode.DECRYPTION_FAILED, "Некорректная длина IV в пакете");
-            }
-
             byte[] iv = new byte[ivLength];
             System.arraycopy(encryptedPayload, 1, iv, 0, ivLength);
 
-            int cipherTextLen = encryptedPayload.length - 1 - ivLength;
             byte[] cipherText = new byte[cipherTextLen];
             System.arraycopy(encryptedPayload, 1 + ivLength, cipherText, 0, cipherTextLen);
 
             Cipher cipher = Cipher.getInstance(algo.getTransformation());
 
             if (algo == CryptoAlgorithm.AES_128_GCM || algo == CryptoAlgorithm.AES_256_GCM) {
-                GCMParameterSpec spec = new GCMParameterSpec(algo.getTagSizeBytes(), iv);
+                GCMParameterSpec spec = new GCMParameterSpec(algo.getTagSizeBits(), iv);
                 cipher.init(Cipher.DECRYPT_MODE, secretKey, spec);
             } else if (algo == CryptoAlgorithm.CHACHA20_POLY1305) {
                 IvParameterSpec spec = new IvParameterSpec(iv);

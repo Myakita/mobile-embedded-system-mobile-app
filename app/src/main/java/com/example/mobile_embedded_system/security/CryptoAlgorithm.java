@@ -12,14 +12,14 @@ public enum CryptoAlgorithm {
     private final String transformation;
     private final int keySizeBits;
     private final int ivSizeBytes;
-    private final int tagSizeBytes;
+    private final int tagSizeBits;
 
-    CryptoAlgorithm(String name, String transformation, int keySizeBits, int ivSizeBytes, int tagSizeBytes) {
+    CryptoAlgorithm(String name, String transformation, int keySizeBits, int ivSizeBytes, int tagSizeBits) {
         this.name = name;
         this.transformation = transformation;
         this.keySizeBits = keySizeBits;
         this.ivSizeBytes = ivSizeBytes;
-        this.tagSizeBytes = tagSizeBytes;
+        this.tagSizeBits = tagSizeBits;
     }
 
     public String getName() {
@@ -38,8 +38,8 @@ public enum CryptoAlgorithm {
         return ivSizeBytes;
     }
 
-    public int getTagSizeBytes() {
-        return tagSizeBytes;
+    public int getTagSizeBits() {
+        return tagSizeBits;
     }
 
     public static CryptoAlgorithm fromName(String name) {
