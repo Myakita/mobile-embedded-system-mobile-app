@@ -5,22 +5,23 @@ import androidx.room.ColumnInfo;
 import androidx.room.Entity;
 import androidx.room.Ignore;
 import androidx.room.Index;
-import androidx.room.PrimaryKey;
+
 
 /**
  * Сущность участника группы (subjects) по ТЗ (DataBase.txt).
  */
 @Entity(
         tableName = "subjects",
+        primaryKeys = {"network_id", "id"},
         indices = {@Index(value = {"network_id", "user_id"}, unique = true)}
 )
 public class SubjectEntity {
 
-    @PrimaryKey
     @NonNull
     @ColumnInfo(name = "id")
     public String id;
 
+    @NonNull
     @ColumnInfo(name = "network_id")
     public String networkId;
 

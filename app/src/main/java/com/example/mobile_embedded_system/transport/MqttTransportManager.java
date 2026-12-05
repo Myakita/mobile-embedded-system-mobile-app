@@ -18,6 +18,7 @@ import org.eclipse.paho.client.mqttv3.MqttClient;
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
 import org.eclipse.paho.client.mqttv3.MqttException;
 import org.eclipse.paho.client.mqttv3.MqttMessage;
+import org.eclipse.paho.client.mqttv3.MqttTopic;
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 
 import java.nio.ByteBuffer;
@@ -40,7 +41,9 @@ public class MqttTransportManager {
     private static final int DEDUP_CACHE_SIZE = 500;
 
     // Настройки сети (ТЗ §1.40) - динамически настраивается через setNetworkConfig
+    private String networkId = "mesh-a";
     private String networkRoot = "mesh-a";
+    private volatile long networkGeneration;
     private String hierarchyPath = "7F10/21A0";
 
     private final TelemetryRepository repository;
@@ -74,9 +77,15 @@ public class MqttTransportManager {
         this.keyStoreManager = (keyStoreManager != null) ? keyStoreManager : new KeyStoreManager();
     }
 
-    public void setNetworkConfig(String root, String path) {
-        this.networkRoot = root;
-        this.hierarchyPath = path;
+    private final Object networkLock = new Object();
+
+    public void setNetworkConfig(String id, String root, String path) {
+        synchronized (networkLock) {
+            ++networkGeneration;
+            this.networkId = id;
+            this.networkRoot = root;
+            this.hierarchyPath = path;
+        }
     }
 
     /**
@@ -103,6 +112,7 @@ public class MqttTransportManager {
 
         isConnecting = true;
 
+        final long generation = networkGeneration;
         new Thread(() -> {
             try {
                 disconnectInternal();
@@ -130,6 +140,7 @@ public class MqttTransportManager {
                 mqttClient.setCallback(new MqttCallbackExtended() {
                     @Override
                     public void connectComplete(boolean reconnect, String serverURI) {
+                        if (generation != networkGeneration) return;
                         Log.i(TAG, "MQTT подключен к: " + serverURI + " (reconnect=" + reconnect + ")");
                         diagnosticsModel.setConnectionState("ПОДКЛЮЧЕНО");
                         diagnosticsModel.setLastReconnectTimestampMs(System.currentTimeMillis());
@@ -141,6 +152,7 @@ public class MqttTransportManager {
 
                     @Override
                     public void connectionLost(Throwable cause) {
+                        if (generation != networkGeneration) return;
                         Log.w(TAG, "MQTT связь потеряна: " + (cause != null ? cause.getMessage() : "unknown"));
                         diagnosticsModel.setConnectionState("ОТКЛЮЧЕНО");
                         if (callback != null) callback.onDisconnected(cause != null ? cause.getMessage() : "Соединение разорвано");
@@ -148,7 +160,13 @@ public class MqttTransportManager {
 
                     @Override
                     public void messageArrived(String topic, MqttMessage message) {
-                        processIncomingMessage(topic, message.getPayload());
+                        synchronized (networkLock) {
+                            if (generation != networkGeneration) return;
+                            String filter = MqttTopicBuilder.buildSubtreeSubscriptionTopic(networkRoot, hierarchyPath);
+                            if (MqttTopic.isMatched(filter, topic)) {
+                                processIncomingMessage(topic, message.getPayload());
+                            }
+                        }
                     }
 
                     @Override
@@ -229,7 +247,7 @@ public class MqttTransportManager {
             }
 
             // In-Memory LRU дедупликация (Архитектура v3 §13)
-            String packetKey = payload.getDeviceSerial() + ":" + payload.getSequence();
+            String packetKey = networkId + "/" + payload.getDeviceSerial() + ":" + payload.getSequence();
             synchronized (dedupCache) {
                 if (dedupCache.contains(packetKey)) {
                     diagnosticsModel.incrementDuplicatesDropped();
@@ -240,7 +258,7 @@ public class MqttTransportManager {
             }
 
             // AC-01.3: Детектирование несогласованности привязки и входного сообщения
-            if (!repository.isDeviceBindingValid(networkRoot, payload.getDeviceSerial(), payload.getUserId())) {
+            if (!repository.isDeviceBindingValid(networkId, payload.getDeviceSerial(), payload.getUserId())) {
                 diagnosticsModel.incrementBindingMismatchErrors();
                 Log.e(TAG, "ОШИБКА НЕСОГЛАСОВАННОСТИ (AC-01.3): Устройство [" + payload.getDeviceSerial() +
                         "] привязано к другому бойцу, а пакет поступил с userId=" + payload.getUserId());
@@ -276,7 +294,7 @@ public class MqttTransportManager {
 
     private TelemetryEntity convertToEntity(LMashPayload payload) {
         TelemetryEntity entity = new TelemetryEntity();
-        entity.networkId = this.networkRoot;
+        entity.networkId = networkId;
         entity.deviceSerial = payload.getDeviceSerial();
         entity.sequence = payload.getSequence();
         entity.userId = payload.getUserId();

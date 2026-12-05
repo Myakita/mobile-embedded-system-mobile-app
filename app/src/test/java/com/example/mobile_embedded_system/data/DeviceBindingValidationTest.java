@@ -188,19 +188,18 @@ public class DeviceBindingValidationTest {
 
         @Override
         public void insert(SubjectEntity subject) {
-            subjects.put(subject.id, subject);
+            subjects.put(subject.networkId + "/" + subject.id, subject);
         }
 
         @Override
         public void insertAll(List<SubjectEntity> list) {
-            for (SubjectEntity s : list) subjects.put(s.id, s);
+            for (SubjectEntity s : list) insert(s);
         }
 
         @Override
         public List<SubjectEntity> getAllSubjectsSync() { return new ArrayList<>(subjects.values()); }
 
-        @Override
-        public void deleteById(String id) { subjects.remove(id); }
+
 
         @Override
         public void deleteAll() { subjects.clear(); }
@@ -212,8 +211,8 @@ public class DeviceBindingValidationTest {
         public List<SubjectEntity> getSubjectsForNetworkSync(String networkId) { return new ArrayList<>(subjects.values()); }
 
         @Override
-        public SubjectEntity getSubjectByIdSync(String id) {
-            return subjects.get(id);
+        public SubjectEntity getSubjectByIdSync(String networkId, String id) {
+            return subjects.get(networkId + "/" + id);
         }
 
         @Override

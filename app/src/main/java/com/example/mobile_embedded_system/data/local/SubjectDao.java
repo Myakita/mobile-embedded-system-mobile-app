@@ -20,8 +20,11 @@ public interface SubjectDao {
     @Query("SELECT * FROM subjects")
     List<SubjectEntity> getAllSubjectsSync();
 
-    @Query("DELETE FROM subjects WHERE id = :id")
-    void deleteById(String id);
+    @androidx.room.Transaction
+    default void replaceNetwork(String networkId, List<SubjectEntity> subjects) {
+        deleteForNetwork(networkId);
+        insertAll(subjects);
+    }
 
     @Query("DELETE FROM subjects")
     void deleteAll();
@@ -32,8 +35,8 @@ public interface SubjectDao {
     @Query("SELECT * FROM subjects WHERE network_id = :networkId")
     List<SubjectEntity> getSubjectsForNetworkSync(String networkId);
 
-    @Query("SELECT * FROM subjects WHERE id = :id LIMIT 1")
-    SubjectEntity getSubjectByIdSync(String id);
+    @Query("SELECT * FROM subjects WHERE network_id = :networkId AND id = :id LIMIT 1")
+    SubjectEntity getSubjectByIdSync(String networkId, String id);
 
     @Query("SELECT * FROM subjects WHERE network_id = :networkId AND user_id = :userId LIMIT 1")
     SubjectEntity getSubjectByUserIdSync(String networkId, long userId);

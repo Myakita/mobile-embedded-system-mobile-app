@@ -15,10 +15,24 @@ import androidx.room.RoomDatabase;
                 DeviceEntity.class,
                 CommandEntity.class
         },
-        version = 6,
+        version = 7,
         exportSchema = false
 )
 public abstract class AppDatabase extends RoomDatabase {
+
+    static final androidx.room.migration.Migration NETWORK_SUBJECT_IDS =
+            new androidx.room.migration.Migration(6, 7) {
+                @Override public void migrate(androidx.sqlite.db.SupportSQLiteDatabase db) {
+                    db.execSQL("CREATE TABLE subjects_new (id TEXT NOT NULL, network_id TEXT NOT NULL, "
+                            + "user_id INTEGER, name TEXT, parent_id TEXT, node_type TEXT, hierarchy_path TEXT, "
+                            + "PRIMARY KEY(network_id,id))");
+                    db.execSQL("INSERT INTO subjects_new SELECT id,COALESCE(network_id,''),user_id,name,"
+                            + "parent_id,node_type,hierarchy_path FROM subjects");
+                    db.execSQL("DROP TABLE subjects");
+                    db.execSQL("ALTER TABLE subjects_new RENAME TO subjects");
+                    db.execSQL("CREATE UNIQUE INDEX index_subjects_network_id_user_id ON subjects(network_id,user_id)");
+                }
+            };
 
     private static volatile AppDatabase INSTANCE;
 
@@ -38,7 +52,7 @@ public abstract class AppDatabase extends RoomDatabase {
                             AppDatabase.class,
                             "unit_monitor_db"
                     ).allowMainThreadQueries()
-                    .fallbackToDestructiveMigration().build();
+                    .addMigrations(NETWORK_SUBJECT_IDS).fallbackToDestructiveMigration().build();
                 }
             }
         }

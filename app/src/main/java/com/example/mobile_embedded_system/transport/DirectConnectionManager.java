@@ -75,7 +75,8 @@ public class DirectConnectionManager {
         this.diagnosticsModel = (diagnosticsModel != null) ? diagnosticsModel : new PacketDiagnosticsModel();
     }
 
-    public void setNetworkRoot(String root) {
+    public synchronized void setNetworkRoot(String root) {
+        if (!root.equals(networkRoot)) disconnect();
         this.networkRoot = root;
     }
 
@@ -95,6 +96,7 @@ public class DirectConnectionManager {
         disconnect();
         isRunning.set(true);
 
+        final String sessionNetwork = networkRoot;
         networkExecutor.execute(() -> {
             try {
                 String targetHost = (host != null && !host.trim().isEmpty()) ? host : DEFAULT_EDGE_HOST;
@@ -117,7 +119,7 @@ public class DirectConnectionManager {
                     callback.onConnected();
                 }
 
-                startReadLoop(callback);
+                startReadLoop(callback, sessionNetwork);
 
             } catch (IOException e) {
                 Log.e(TAG, "Ошибка прямого Wi-Fi подключения к Edge: " + e.getMessage());
@@ -132,7 +134,7 @@ public class DirectConnectionManager {
     /**
      * Цикл непрерывного чтения бинарных кадров из сокета.
      */
-    private void startReadLoop(ConnectionCallback callback) {
+    private void startReadLoop(ConnectionCallback callback, String sessionNetwork) {
         byte[] buffer = new byte[1024];
 
         while (isRunning.get() && socket != null && !socket.isClosed()) {
@@ -147,7 +149,10 @@ public class DirectConnectionManager {
                 if (bytesRead >= LMashPayload.PAYLOAD_SIZE) {
                     byte[] packetData = new byte[bytesRead];
                     System.arraycopy(buffer, 0, packetData, 0, bytesRead);
-                    processDirectIncomingPacket(packetData);
+                    synchronized (this) {
+                        if (!sessionNetwork.equals(networkRoot)) break;
+                        processDirectIncomingPacket(packetData);
+                    }
                 }
             } catch (IOException e) {
                 if (isRunning.get()) {
@@ -209,7 +214,7 @@ public class DirectConnectionManager {
             }
 
             // In-memory дедупликация (AC-07.3, Архитектура v3 §13)
-            String packetKey = payload.getDeviceSerial() + ":" + payload.getSequence();
+            String packetKey = networkRoot + "/" + payload.getDeviceSerial() + ":" + payload.getSequence();
             synchronized (dedupCache) {
                 if (dedupCache.contains(packetKey)) {
                     diagnosticsModel.incrementDuplicatesDropped();
@@ -292,9 +297,9 @@ public class DirectConnectionManager {
     public synchronized void disconnect() {
         isRunning.set(false);
         try {
+            if (socket != null && !socket.isClosed()) socket.close();
             if (inStream != null) inStream.close();
             if (outStream != null) outStream.close();
-            if (socket != null && !socket.isClosed()) socket.close();
         } catch (IOException ignored) {
         } finally {
             inStream = null;

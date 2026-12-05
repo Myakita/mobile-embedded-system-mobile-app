@@ -19,6 +19,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.example.mobile_embedded_system.R;
 import com.example.mobile_embedded_system.data.local.TelemetryEntity;
+import com.example.mobile_embedded_system.data.local.NetworkEntity;
 import com.example.mobile_embedded_system.domain.HierarchyNode;
 import com.example.mobile_embedded_system.domain.UnitHierarchyManager;
 
@@ -35,7 +36,21 @@ public class HierarchyFragment extends Fragment {
     private TelemetryViewModel viewModel;
     private UnitHierarchyManager hierarchyManager;
     private HierarchyAdapter adapter;
+    private final List<androidx.lifecycle.LiveData<TelemetryEntity>> telemetrySources = new ArrayList<>();
     private final Map<Long, TelemetryEntity> squadData = new HashMap<>();
+
+    private final androidx.activity.result.ActivityResultLauncher<String> exportHierarchy =
+            registerForActivityResult(new androidx.activity.result.contract.ActivityResultContracts.CreateDocument(
+                    "application/json"), uri -> {
+                if (uri == null) return;
+                try (java.io.OutputStream out = requireContext().getContentResolver().openOutputStream(uri, "wt")) {
+                    org.json.JSONObject snapshot = hierarchyManager.accessSnapshot();
+                    out.write(snapshot.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    Toast.makeText(requireContext(), "Иерархия экспортирована", Toast.LENGTH_SHORT).show();
+                } catch (Exception e) {
+                    Toast.makeText(requireContext(), "Ошибка экспорта: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                }
+            });
 
     @Nullable
     @Override
@@ -52,9 +67,46 @@ public class HierarchyFragment extends Fragment {
         initViews(view);
         setupRecyclerView(view);
         observeSquadTelemetry();
+        viewModel.getActiveNetworkId().observe(getViewLifecycleOwner(), ignored -> refreshHierarchy());
+        viewModel.getLoadedHierarchy().observe(getViewLifecycleOwner(), network -> {
+            if (network.equals(viewModel.getActiveNetworkId().getValue())) refreshHierarchy();
+        });
+        viewModel.getAllNetworks().observe(getViewLifecycleOwner(), networks ->
+                view.findViewById(R.id.btnSelectHierarchyNetwork).setOnClickListener(v -> {
+                    List<String> names = new ArrayList<>();
+                    for (NetworkEntity network : networks) {
+                        names.add(network.name);
+                    }
+                    names.add("Добавить сеть");
+                    new AlertDialog.Builder(requireContext()).setTitle("Выбрать сеть")
+                            .setItems(names.toArray(new String[0]), (dialog, index) -> {
+                                if (index == networks.size()) {
+                                    showAddNetworkDialog(networks);
+                                } else {
+                                    viewModel.setActiveNetwork(networks.get(index));
+                                }
+                            }).show();
+                }));
+    }
+
+    private void showAddNetworkDialog(List<NetworkEntity> networks) {
+        EditText input = new EditText(requireContext());
+        input.setSingleLine(true);
+        input.setHint("ID сети и корень MQTT");
+        new AlertDialog.Builder(requireContext()).setTitle("Добавить сеть").setView(input)
+                .setPositiveButton("Добавить", (dialog, which) -> {
+                    String id = input.getText().toString().trim();
+                    if (!id.matches("[A-Za-z0-9._-]+") || networks.stream()
+                            .anyMatch(network -> id.equals(network.id) || id.equals(network.mqttRoot))) {
+                        Toast.makeText(requireContext(), "Укажите уникальный ID сети", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    viewModel.createNetwork(id, id, id);
+                }).setNegativeButton("Отмена", null).show();
     }
 
     private void initViews(View view) {
+        view.findViewById(R.id.btnExportHierarchy).setOnClickListener(v -> exportHierarchy.launch("hierarchy.json"));
         TextView btnAddNode = view.findViewById(R.id.btnAddNode);
         btnAddNode.setOnClickListener(v -> showAddNodeDialog());
     }
@@ -63,7 +115,7 @@ public class HierarchyFragment extends Fragment {
         RecyclerView recyclerView = view.findViewById(R.id.recyclerHierarchy);
         recyclerView.setLayoutManager(new LinearLayoutManager(requireContext()));
 
-        adapter = new HierarchyAdapter(hierarchyManager, squadData, "mesh-a", new HierarchyAdapter.OnNodeClickListener() {
+        adapter = new HierarchyAdapter(hierarchyManager, squadData, hierarchyManager.getCurrentNetworkId(), new HierarchyAdapter.OnNodeClickListener() {
             @Override
             public void onNodeClick(HierarchyNode node) {
                 if (node.getUserId() != null) {
@@ -124,7 +176,10 @@ public class HierarchyFragment extends Fragment {
                 .setItems(items, (dialog, which) -> {
                     Long targetParentId = parentIds.get(which);
                     try {
-                        hierarchyManager.moveNode(node.getId(), targetParentId);
+                        if (hierarchyManager.findNodeById(node.getId()) != node
+                                || !hierarchyManager.moveNode(node.getId(), targetParentId)) {
+                            throw new IllegalArgumentException("Узел больше не принадлежит выбранной сети");
+                        }
                         if (adapter != null) {
                             adapter.updateData();
                         }
@@ -144,10 +199,23 @@ public class HierarchyFragment extends Fragment {
         }
     }
 
+    private void refreshHierarchy() {
+        squadData.clear();
+        adapter.setNetworkRoot(hierarchyManager.getCurrentNetworkId());
+        observeSquadTelemetry();
+    }
+
     private void observeSquadTelemetry() {
+        for (androidx.lifecycle.LiveData<TelemetryEntity> source : telemetrySources) {
+            source.removeObservers(getViewLifecycleOwner());
+        }
+        telemetrySources.clear();
+        String network = hierarchyManager.getCurrentNetworkId();
         for (long userId : viewModel.getSquadUserIds()) {
-            viewModel.getLatestTelemetry(userId).observe(getViewLifecycleOwner(), entity -> {
-                if (entity != null) {
+            androidx.lifecycle.LiveData<TelemetryEntity> source = viewModel.getLatestTelemetry(userId);
+            telemetrySources.add(source);
+            source.observe(getViewLifecycleOwner(), entity -> {
+                if (entity != null && network.equals(entity.networkId)) {
                     squadData.put(entity.userId, entity);
                     if (adapter != null) {
                         adapter.updateData();
@@ -168,11 +236,12 @@ public class HierarchyFragment extends Fragment {
         builder.setPositiveButton("СОЗДАТЬ", (dialog, which) -> {
             String nodeName = input.getText().toString().trim();
             if (!nodeName.isEmpty()) {
-                HierarchyNode squad = hierarchyManager.addNode(nodeName, HierarchyNode.NodeType.SQUAD, 3L, null);
+                HierarchyNode squad = hierarchyManager.addNode(nodeName, HierarchyNode.NodeType.SQUAD,
+                        hierarchyManager.findNodeById(3L) == null ? null : 3L, null);
                 if (adapter != null) {
                     adapter.updateData();
                 }
-                String topic = hierarchyManager.generateMqttTelemetryTopic(squad, "mesh-a");
+                String topic = hierarchyManager.generateMqttTelemetryTopic(squad, hierarchyManager.getCurrentNetworkId());
                 Toast.makeText(requireContext(), "УЗЕЛ СОЗДАН. МАРШРУТ: " + topic, Toast.LENGTH_LONG).show();
             }
         });

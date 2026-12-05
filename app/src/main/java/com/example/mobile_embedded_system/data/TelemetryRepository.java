@@ -254,11 +254,11 @@ public class TelemetryRepository {
         try {
             DeviceEntity dev = deviceDao.getDeviceBySerialSync(networkId, deviceSerial);
             if (dev == null || dev.subjectId == null) return true;
-            SubjectEntity subj = subjectDao.getSubjectByIdSync(dev.subjectId);
-            if (subj == null || subj.userId == null) return true;
+            SubjectEntity subj = subjectDao.getSubjectByIdSync(networkId, dev.subjectId);
+            if (subj == null || subj.userId == null) return false;
             return subj.userId.longValue() == userId;
         } catch (Exception e) {
-            return true;
+            return false;
         }
     }
 
