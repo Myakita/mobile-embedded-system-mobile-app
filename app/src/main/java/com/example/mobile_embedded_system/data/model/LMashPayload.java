@@ -83,6 +83,23 @@ public class LMashPayload {
         return payload;
     }
 
+    /**
+     * Проверка открытого кадра перед fromBytes: возвращает класс ошибки или null, если кадр годен.
+     * Порядок проверок: длина, версия, тип.
+     */
+    public static String wireError(byte[] bytes) {
+        if (bytes == null || bytes.length != PAYLOAD_SIZE) {
+            return "BAD_LENGTH";
+        }
+        if ((bytes[0] & 0xFF) != 1) {
+            return "UNSUPPORTED_VERSION";
+        }
+        if ((bytes[1] & 0xFF) > MSG_COMMAND) {
+            return "UNKNOWN_MESSAGE_TYPE";
+        }
+        return null;
+    }
+
     public byte[] toBytes() {
         ByteBuffer buffer = ByteBuffer.allocate(PAYLOAD_SIZE);
         buffer.order(ByteOrder.LITTLE_ENDIAN);

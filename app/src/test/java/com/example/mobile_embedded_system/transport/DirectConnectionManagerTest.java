@@ -2,6 +2,7 @@ package com.example.mobile_embedded_system.transport;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import androidx.annotation.NonNull;
@@ -20,14 +21,20 @@ import com.example.mobile_embedded_system.security.KeyStoreManager;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.io.File;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Тестирование прямого Wi-Fi подключения к Edge-устройству (US-11, AC-07).
@@ -152,6 +159,34 @@ public class DirectConnectionManagerTest {
         assertEquals(991122L, saved.deviceSerial);
         assertEquals(55L, saved.sequence);
         assertEquals(0L, diagnosticsModel.getDecryptionErrorsCount());
+    }
+
+    @Test
+    public void wireErrorFrameIsCountedAndNotStoredButValidFrameIsStored() throws IOException {
+        long malformedBefore = diagnosticsModel.getMalformedPacketsCount();
+
+        directManager.processDirectIncomingPacket(wireOf("lmash-errors/unsupported-version.json"));
+
+        assertEquals(0, mockDao.inserted.size());
+        assertEquals(malformedBefore + 1, diagnosticsModel.getMalformedPacketsCount());
+
+        directManager.processDirectIncomingPacket(wireOf("telemetry-v1.json"));
+
+        assertEquals(1, mockDao.inserted.size());
+    }
+
+    private static byte[] wireOf(String relativePath) throws IOException {
+        String dir = System.getProperty("protocolVectors");
+        assertNotNull("Не задано системное свойство protocolVectors", dir);
+        String text = new String(Files.readAllBytes(new File(dir, relativePath).toPath()), StandardCharsets.UTF_8);
+        Matcher matcher = Pattern.compile("\"wireHex\"\\s*:\\s*\"([0-9a-fA-F]+)\"").matcher(text);
+        assertTrue(relativePath + ": нет wireHex", matcher.find());
+        String hex = matcher.group(1);
+        byte[] bytes = new byte[hex.length() / 2];
+        for (int i = 0; i < bytes.length; i++) {
+            bytes[i] = (byte) Integer.parseInt(hex.substring(2 * i, 2 * i + 2), 16);
+        }
+        return bytes;
     }
 
     private static class MockTelemetryDao implements TelemetryDao {

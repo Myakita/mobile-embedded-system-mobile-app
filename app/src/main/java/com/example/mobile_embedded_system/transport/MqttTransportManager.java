@@ -238,6 +238,13 @@ public class MqttTransportManager {
         }
 
         try {
+            String reason = LMashPayload.wireError(unencryptedBytes);
+            if (reason != null) {
+                diagnosticsModel.incrementMalformedPackets();
+                Log.w(TAG, "Отброшен пакет, класс ошибки: " + reason);
+                return;
+            }
+
             LMashPayload payload = LMashPayload.fromBytes(unencryptedBytes);
 
             // Проверка исчерпания TTL (AC-06.3, Архитектура v3 §17)

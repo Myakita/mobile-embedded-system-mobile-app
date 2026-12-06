@@ -61,7 +61,7 @@ public class KeyStoreManager {
     public synchronized void registerProfile(CryptoProfile profile) {
         if (profile != null) {
             profilesByKeyId.put(profile.getKeyId(), profile);
-            Log.i(TAG, "Зарегистрирован CryptoProfile: id=" + profile.getProfileId() + ", keyId=" + profile.getKeyId() + ", algo=" + profile.getAlgorithm().getName());
+            Log.i(TAG, "Зарегистрирован CryptoProfile: id=" + profile.getProfileId() + ", keyId=" + profile.getKeyId() + ", algo=" + (profile.getAlgorithm() != null ? profile.getAlgorithm().getName() : "null"));
         }
     }
 

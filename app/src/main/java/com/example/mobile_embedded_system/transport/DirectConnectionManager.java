@@ -216,6 +216,13 @@ public class DirectConnectionManager {
         }
 
         try {
+            String reason = LMashPayload.wireError(unencryptedBytes);
+            if (reason != null) {
+                diagnosticsModel.incrementMalformedPackets();
+                Log.w(TAG, "Отброшен прямой пакет, класс ошибки: " + reason);
+                return;
+            }
+
             LMashPayload payload = LMashPayload.fromBytes(unencryptedBytes);
 
             if (payload.getTtl() <= 0) {

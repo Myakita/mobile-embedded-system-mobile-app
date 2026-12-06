@@ -21,6 +21,15 @@ android {
     testOptions {
         unitTests {
             isReturnDefaultValues = true
+            all {
+                it.systemProperty("protocolVectors", rootProject.file("protocol/vectors").absolutePath)
+            }
+        }
+    }
+
+    sourceSets {
+        getByName("androidTest") {
+            assets.srcDir(rootProject.file("protocol/vectors/envelope"))
         }
     }
 
