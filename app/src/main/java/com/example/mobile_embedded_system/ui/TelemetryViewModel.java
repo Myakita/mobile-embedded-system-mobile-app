@@ -43,6 +43,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * MVVM-фасад для доступа к телеметрии и сохранения состояния экрана (ТЗ §4.2).
@@ -76,6 +77,7 @@ public class TelemetryViewModel extends AndroidViewModel {
     private final TacticalWaypointManager waypointManager;
     private final UnitHierarchyManager hierarchyManager;
 
+    private final AtomicLong connectionGeneration = new AtomicLong();
     private final MutableLiveData<ConnectionState> connectionState = new MutableLiveData<>(ConnectionState.DISCONNECTED);
     private final MutableLiveData<String> loadedHierarchy = new MutableLiveData<>();
 
@@ -172,6 +174,7 @@ public class TelemetryViewModel extends AndroidViewModel {
     public void setActiveNetwork(NetworkEntity network) {
         String networkId = network.id;
         if (!networkId.equals(activeNetworkId.getValue())) {
+            connectionGeneration.incrementAndGet();
             String root = network.mqttRoot == null || network.mqttRoot.trim().isEmpty() ? networkId : network.mqttRoot;
             mqttTransport.setNetworkConfig(networkId, root, "7F10/21A0");
             mqttTransport.disconnect();
@@ -270,6 +273,7 @@ public class TelemetryViewModel extends AndroidViewModel {
     }
 
     public void startMockMode() {
+        connectionGeneration.incrementAndGet();
         mqttTransport.disconnect();
         directTransport.disconnect();
         mockGenerator.start();
@@ -281,6 +285,7 @@ public class TelemetryViewModel extends AndroidViewModel {
     }
 
     public void startMqttMode(String brokerUrl, String clientId, BrokerSecurity security) {
+        final long generation = connectionGeneration.incrementAndGet();
         mockGenerator.stop();
         directTransport.disconnect();
         connectionState.postValue(ConnectionState.CONNECTING);
@@ -288,17 +293,17 @@ public class TelemetryViewModel extends AndroidViewModel {
         mqttTransport.connect(brokerUrl, clientId, security, new MqttTransportManager.ConnectionCallback() {
             @Override
             public void onConnected() {
-                connectionState.postValue(ConnectionState.CONNECTED);
+                if (connectionGeneration.get() == generation) connectionState.postValue(ConnectionState.CONNECTED);
             }
 
             @Override
             public void onDisconnected(String reason) {
-                connectionState.postValue(ConnectionState.DISCONNECTED);
+                if (connectionGeneration.get() == generation) connectionState.postValue(ConnectionState.DISCONNECTED);
             }
 
             @Override
             public void onError(String error) {
-                connectionState.postValue(ConnectionState.DISCONNECTED);
+                if (connectionGeneration.get() == generation) connectionState.postValue(ConnectionState.DISCONNECTED);
             }
         });
     }
@@ -307,26 +312,40 @@ public class TelemetryViewModel extends AndroidViewModel {
      * Прямое подключение к Edge по локальному Wi-Fi без внешнего брокера (US-11, AC-07).
      */
     public void startDirectWifiMode(String host, int port) {
+        startDirectWifiMode(host, port, false);
+    }
+
+    public void startStandDirectTelemetry(int port) {
+        startDirectWifiMode("127.0.0.1", port, true);
+    }
+
+    private void startDirectWifiMode(String host, int port, boolean standTelemetryOnly) {
+        final long generation = connectionGeneration.incrementAndGet();
         mockGenerator.stop();
         mqttTransport.disconnect();
         connectionState.postValue(ConnectionState.CONNECTING);
 
-        directTransport.connect(host, port, new DirectConnectionManager.ConnectionCallback() {
+        DirectConnectionManager.ConnectionCallback callback = new DirectConnectionManager.ConnectionCallback() {
             @Override
             public void onConnected() {
-                connectionState.postValue(ConnectionState.DIRECT_WIFI);
+                if (connectionGeneration.get() == generation) connectionState.postValue(ConnectionState.DIRECT_WIFI);
             }
 
             @Override
             public void onDisconnected(String reason) {
-                connectionState.postValue(ConnectionState.DISCONNECTED);
+                if (connectionGeneration.get() == generation) connectionState.postValue(ConnectionState.DISCONNECTED);
             }
 
             @Override
             public void onError(String error) {
-                connectionState.postValue(ConnectionState.DISCONNECTED);
+                if (connectionGeneration.get() == generation) connectionState.postValue(ConnectionState.DISCONNECTED);
             }
-        });
+        };
+        if (standTelemetryOnly) {
+            directTransport.connectStandTelemetry(port, callback);
+        } else {
+            directTransport.connect(host, port, callback);
+        }
     }
 
     public DirectConnectionManager getDirectTransport() {
@@ -335,6 +354,7 @@ public class TelemetryViewModel extends AndroidViewModel {
 
     @Override
     protected void onCleared() {
+        connectionGeneration.incrementAndGet();
         super.onCleared();
         mockGenerator.stop();
         mqttTransport.disconnect();

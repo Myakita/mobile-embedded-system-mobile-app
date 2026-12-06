@@ -6,8 +6,12 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
 import android.widget.*;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -21,6 +25,7 @@ public class TemperatureBenchActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private MqttClient client;
     private TextView status;
+    private TextView sample;
     private EditText seconds;
     private String pending;
     private long version = -1;
@@ -29,6 +34,12 @@ public class TemperatureBenchActivity extends Activity {
         super.onCreate(state);
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
+        ViewCompat.setOnApplyWindowInsetsListener(form, (view, windowInsets) -> {
+            Insets insets = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            view.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+            return windowInsets;
+        });
         setContentView(form);
         seconds = new EditText(this);
         seconds.setInputType(InputType.TYPE_CLASS_NUMBER);
@@ -36,6 +47,8 @@ public class TemperatureBenchActivity extends Activity {
         form.addView(seconds);
         status = new TextView(this);
         form.addView(status);
+        sample = new TextView(this);
+        form.addView(sample);
         for (String op : new String[]{"status", "period", "RETURN"}) {
             Button button = new Button(this);
             button.setText(op.equals("period") ? "Применить период" : op.equals("status") ? "Прочитать состояние" : "RETURN");
@@ -74,7 +87,12 @@ public class TemperatureBenchActivity extends Activity {
                 connect();
                 client.publish(ROOT + "request", request.toString().getBytes(StandardCharsets.UTF_8), 1, false);
             } catch (Exception e) {
-                ui.post(() -> finishRequest(id, "Ошибка связи: " + e.getMessage()));
+                closeFailedClient();
+                ui.post(() -> {
+                    if (!id.equals(pending)) return;
+                    version = -1;
+                    finishRequest(id, "Ошибка связи: " + e.getMessage());
+                });
             }
         });
     }
@@ -83,23 +101,52 @@ public class TemperatureBenchActivity extends Activity {
         if (client != null && client.isConnected()) return;
         if (client != null) client.close();
         StandBrokerConfig config = StandBrokerConfig.load(new File(getFilesDir(), StandBrokerConfig.DIR_NAME));
+        File external = getExternalFilesDir(null);
+        if (config == null && external != null) {
+            config = StandBrokerConfig.load(new File(external, StandBrokerConfig.DIR_NAME));
+        }
         if (config == null) throw new IllegalStateException("Отсутствует stand/broker.properties");
+        File keyFile = new File(new File(getFilesDir(), StandBrokerConfig.DIR_NAME), "temperature.key");
+        byte[] key = keyFile.isFile() ? Files.readAllBytes(keyFile.toPath()) : null;
+        if (key != null && key.length != 32) {
+            throw new IllegalArgumentException("Для стенда нужен ключ термометра из 32 байт");
+        }
         client = new MqttClient(config.getBrokerUrl(), MqttClient.generateClientId(), new MemoryPersistence());
         MqttConnectOptions options = new MqttConnectOptions();
         options.setConnectionTimeout(4);
         config.getSecurity().applyTo(options);
         client.setTimeToWait(5000);
         client.connect(options);
+        client.subscribe(ROOT + "reply", 1, this::receiveReply);
+        if (key != null) {
+            client.subscribe(TemperatureSampleCrypto.TOPIC, 0,
+                    (topic, message) -> receiveSample(key, message));
+        }
+    }
+
+    private void closeFailedClient() {
+        MqttClient failed = client;
+        client = null;
+        if (failed == null) return;
         try {
-            client.subscribe(ROOT + "reply", 1, this::receiveReply);
-        } catch (MqttException failure) {
+            if (failed.isConnected()) failed.disconnectForcibly(0, 0, false);
+        } catch (MqttException ignored) {
+        } finally {
             try {
-                client.disconnectForcibly();
-                client.close();
-            } finally {
-                client = null;
+                failed.close(true);
+            } catch (MqttException ignored) {
             }
-            throw failure;
+        }
+    }
+
+    private void receiveSample(byte[] key, MqttMessage message) {
+        try {
+            byte[] plaintext = TemperatureSampleCrypto.decrypt(key, message.getPayload());
+            double celsius = new JSONObject(new String(plaintext, StandardCharsets.UTF_8)).getDouble("celsius");
+            if (!Double.isFinite(celsius)) throw new IllegalArgumentException("invalid temperature");
+            ui.post(() -> sample.setText("Зашифрованный отсчёт: " + celsius + " °C"));
+        } catch (Exception failure) {
+            ui.post(() -> sample.setText("Зашифрованный отсчёт отклонён"));
         }
     }
 
