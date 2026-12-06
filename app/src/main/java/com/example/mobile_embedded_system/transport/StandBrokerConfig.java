@@ -22,10 +22,12 @@ public final class StandBrokerConfig {
 
     private final String brokerUrl;
     private final BrokerSecurity security;
+    private final int directTelemetryPort;
 
-    private StandBrokerConfig(String brokerUrl, BrokerSecurity security) {
+    private StandBrokerConfig(String brokerUrl, BrokerSecurity security, int directTelemetryPort) {
         this.brokerUrl = brokerUrl;
         this.security = security;
+        this.directTelemetryPort = directTelemetryPort;
     }
 
     public String getBrokerUrl() {
@@ -34,6 +36,10 @@ public final class StandBrokerConfig {
 
     public BrokerSecurity getSecurity() {
         return security;
+    }
+
+    public int getDirectTelemetryPort() {
+        return directTelemetryPort;
     }
 
     /**
@@ -63,10 +69,12 @@ public final class StandBrokerConfig {
             throw new IllegalArgumentException("broker.properties: не задан host");
         }
         int port = parsePort(trimmed(properties, "port"));
+        String directPort = trimmed(properties, "direct_telemetry_port");
         try {
             BrokerSecurity security = BrokerSecurity.of(
                     trimmed(properties, "user"), properties.getProperty("password"), caPem);
-            return new StandBrokerConfig("ssl://" + host + ":" + port, security);
+            return new StandBrokerConfig("ssl://" + host + ":" + port, security,
+                    directPort == null ? 0 : parsePort(directPort));
         } catch (GeneralSecurityException | IOException e) {
             throw new IllegalArgumentException(CA_FILE + ": не удалось прочитать сертификат: " + e.getMessage(), e);
         }

@@ -72,25 +72,43 @@ public class UnitHierarchyManager {
 
     private void loadOrPersistFromDb() {
         if (executor == null || subjectDao == null) return;
+        selectNetwork(currentNetworkId);
+    }
+
+    private long loadGeneration;
+    private Runnable onNetworkLoaded = () -> {};
+
+    public synchronized void setOnNetworkLoaded(Runnable listener) {
+        onNetworkLoaded = listener;
+    }
+
+    public synchronized void selectNetwork(String networkId) {
+        currentNetworkId = networkId;
+        rootNodes.clear();
+        long generation = ++loadGeneration;
         executor.execute(() -> {
+            List<SubjectEntity> subjects;
             try {
-                List<SubjectEntity> list = subjectDao.getAllSubjectsSync();
-                if (list == null || list.isEmpty()) {
-                    saveAllToDbSync();
-                } else {
-                    reconstructFromDb(list);
+                subjects = subjectDao.getSubjectsForNetworkSync(networkId);
+            } catch (RuntimeException e) {
+                android.util.Log.e("UnitHierarchyManager", "Не удалось загрузить сеть " + networkId, e);
+                return;
+            }
+            synchronized (this) {
+                if (generation == loadGeneration) {
+                    switchNetwork(networkId, subjects);
+                    onNetworkLoaded.run();
                 }
-            } catch (Exception ignored) {
             }
         });
     }
 
-    private synchronized void saveAllToDbSync() {
+    private synchronized void queueSnapshot() {
         if (subjectDao == null) return;
         List<SubjectEntity> entities = new ArrayList<>();
         collectEntitiesRecursive(rootNodes, entities);
-        subjectDao.deleteForNetwork(this.currentNetworkId);
-        subjectDao.insertAll(entities);
+        String network = currentNetworkId;
+        executor.execute(() -> subjectDao.replaceNetwork(network, entities));
     }
 
     private void collectEntitiesRecursive(List<HierarchyNode> nodes, List<SubjectEntity> out) {
@@ -154,7 +172,7 @@ public class UnitHierarchyManager {
     public synchronized List<Long> getAllUnitUserIds() {
         List<Long> userIds = new ArrayList<>();
         collectUserIdsRecursive(rootNodes, userIds);
-        if (userIds.isEmpty()) {
+        if (userIds.isEmpty() && subjectDao == null) {
             userIds.add(1001L);
             userIds.add(1002L);
             userIds.add(1003L);
@@ -201,6 +219,16 @@ public class UnitHierarchyManager {
         return null;
     }
 
+    public synchronized org.json.JSONObject accessSnapshot() throws org.json.JSONException {
+        org.json.JSONObject paths = new org.json.JSONObject();
+        List<Long> users = new ArrayList<>();
+        collectUserIdsRecursive(rootNodes, users);
+        for (Long user : users) {
+            paths.put(user.toString(), findNodeByUserId(user).getHierarchyPath());
+        }
+        return new org.json.JSONObject().put("network", currentNetworkId).put("userPaths", paths);
+    }
+
     public synchronized String getCurrentNetworkId() {
         return currentNetworkId;
     }
@@ -214,10 +242,10 @@ public class UnitHierarchyManager {
         rootNodes.clear();
         if (subjects != null && !subjects.isEmpty()) {
             reconstructFromDb(subjects);
-        } else {
+        } else if ("mesh-a".equals(currentNetworkId) || subjectDao == null) {
             initDefaultHierarchy();
             if (subjectDao != null && executor != null) {
-                executor.execute(this::saveAllToDbSync);
+                queueSnapshot();
             }
         }
     }
@@ -242,7 +270,7 @@ public class UnitHierarchyManager {
      */
     public synchronized boolean isSubordinate(long superiorUserId, long targetUserId) {
         if (superiorUserId == targetUserId) {
-            return true;
+            return findNodeByUserId(superiorUserId) != null;
         }
         HierarchyNode superiorNode = findNodeByUserId(superiorUserId);
         HierarchyNode targetNode = findNodeByUserId(targetUserId);
@@ -284,19 +312,7 @@ public class UnitHierarchyManager {
         }
 
         if (subjectDao != null && executor != null) {
-            executor.execute(() -> {
-                try {
-                    subjectDao.insert(new SubjectEntity(
-                            String.valueOf(node.getId()),
-                            this.currentNetworkId,
-                            node.getUserId(),
-                            node.getName(),
-                            node.getParentId() != null ? String.valueOf(node.getParentId()) : null,
-                            node.getType().name(),
-                            node.getHierarchyPath()
-                    ));
-                } catch (Exception ignored) {}
-            });
+            queueSnapshot();
         }
 
         return node;
@@ -331,20 +347,27 @@ public class UnitHierarchyManager {
             node.setHierarchyPath("NODE_" + node.getId());
         }
 
+        refreshChildPaths(node);
         if (subjectDao != null && executor != null) {
-            executor.execute(this::saveAllToDbSync);
+            queueSnapshot();
         }
         return true;
+    }
+
+    private void refreshChildPaths(HierarchyNode parent) {
+        for (HierarchyNode child : parent.getChildren()) {
+            String path = child.getHierarchyPath();
+            String segment = path == null || path.isEmpty() ? String.valueOf(child.getId())
+                    : path.substring(path.lastIndexOf('/') + 1);
+            child.setHierarchyPath(parent.getHierarchyPath() + "/" + segment);
+            refreshChildPaths(child);
+        }
     }
 
     public synchronized boolean removeNode(long id) {
         boolean removed = removeNodeRecursive(rootNodes, id);
         if (removed && subjectDao != null && executor != null) {
-            executor.execute(() -> {
-                try {
-                    subjectDao.deleteById(String.valueOf(id));
-                } catch (Exception ignored) {}
-            });
+            queueSnapshot();
         }
         return removed;
     }

@@ -41,7 +41,7 @@ public class HierarchyAdapter extends RecyclerView.Adapter<HierarchyAdapter.Hier
     private final List<FlatNode> flatList = new ArrayList<>();
     private final UnitHierarchyManager hierarchyManager;
     private final Map<Long, TelemetryEntity> squadData;
-    private final String networkRoot;
+    private String networkRoot;
     private final OnNodeClickListener listener;
 
     public HierarchyAdapter(UnitHierarchyManager hierarchyManager, Map<Long, TelemetryEntity> squadData, String networkRoot, OnNodeClickListener listener) {
@@ -50,6 +50,11 @@ public class HierarchyAdapter extends RecyclerView.Adapter<HierarchyAdapter.Hier
         this.networkRoot = networkRoot;
         this.listener = listener;
         rebuildFlatList();
+    }
+
+    public void setNetworkRoot(String networkRoot) {
+        this.networkRoot = networkRoot;
+        updateData();
     }
 
     public void updateData() {

@@ -62,6 +62,18 @@
         android:layout_height="1dp"
         android:background="?attr/appHairline" />
 
+    <Button
+        android:id="@+id/btnSelectHierarchyNetwork"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Выбрать сеть" />
+
+    <Button
+        android:id="@+id/btnExportHierarchy"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Экспорт прав для стенда" />
+
     <!-- Дерево иерархии -->
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/recyclerHierarchy"

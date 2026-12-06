@@ -43,6 +43,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * MVVM-фасад для доступа к телеметрии и сохранения состояния экрана (ТЗ §4.2).
@@ -76,7 +77,14 @@ public class TelemetryViewModel extends AndroidViewModel {
     private final TacticalWaypointManager waypointManager;
     private final UnitHierarchyManager hierarchyManager;
 
+    private final AtomicLong connectionGeneration = new AtomicLong();
     private final MutableLiveData<ConnectionState> connectionState = new MutableLiveData<>(ConnectionState.DISCONNECTED);
+    private final MutableLiveData<String> loadedHierarchy = new MutableLiveData<>();
+
+    public LiveData<String> getLoadedHierarchy() {
+        return loadedHierarchy;
+    }
+
     private final MutableLiveData<String> activeNetworkId = new MutableLiveData<>("mesh-a");
 
     // Сохранение состояния экрана при смене тем и конфигурации
@@ -86,7 +94,7 @@ public class TelemetryViewModel extends AndroidViewModel {
     private double lastBearing = 0.0;
     private boolean hasSavedCamera = false;
 
-    private final java.util.Map<Long, Long> userSerialCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<String, Long> userSerialCache = new java.util.concurrent.ConcurrentHashMap<>();
 
     private long activeUserId = 1001L;
     private boolean isTrackUp = false;
@@ -101,6 +109,7 @@ public class TelemetryViewModel extends AndroidViewModel {
         this.waypointManager = new TacticalWaypointManager();
         this.hierarchyManager = new UnitHierarchyManager(repository.getSubjectDao(), repository.getExecutorService());
 
+        this.hierarchyManager.setOnNetworkLoaded(() -> loadedHierarchy.postValue(hierarchyManager.getCurrentNetworkId()));
         prewarmUserSerialCache("mesh-a");
         startMockMode();
     }
@@ -115,7 +124,9 @@ public class TelemetryViewModel extends AndroidViewModel {
     }
 
     public long getSerialForUser(long userId) {
-        Long cached = userSerialCache.get(userId);
+        String netId = activeNetworkId.getValue() != null ? activeNetworkId.getValue() : "mesh-a";
+        String cacheKey = netId + "/" + userId;
+        Long cached = userSerialCache.get(cacheKey);
         if (cached != null) {
             return cached;
         }
@@ -126,14 +137,13 @@ public class TelemetryViewModel extends AndroidViewModel {
         else if (userId == 1003L) fallback = 99881102L;
         else fallback = userId;
 
-        String netId = activeNetworkId.getValue() != null ? activeNetworkId.getValue() : "mesh-a";
         if (repository != null && repository.getExecutorService() != null && !repository.getExecutorService().isShutdown()) {
             repository.getExecutorService().execute(() -> {
                 DeviceEntity device = repository.getDeviceForUserSync(netId, userId);
                 if (device != null) {
-                    userSerialCache.put(userId, device.serial);
+                    userSerialCache.put(cacheKey, device.serial);
                 } else {
-                    userSerialCache.put(userId, fallback);
+                    userSerialCache.put(cacheKey, fallback);
                 }
             });
         }
@@ -146,7 +156,7 @@ public class TelemetryViewModel extends AndroidViewModel {
                 for (long uid : hierarchyManager.getAllUnitUserIds()) {
                     DeviceEntity device = repository.getDeviceForUserSync(networkId, uid);
                     if (device != null) {
-                        userSerialCache.put(uid, device.serial);
+                        userSerialCache.put(networkId + "/" + uid, device.serial);
                     }
                 }
             });
@@ -161,19 +171,19 @@ public class TelemetryViewModel extends AndroidViewModel {
         return activeNetworkId;
     }
 
-    public void setActiveNetworkId(String networkId) {
-        if (networkId != null && !networkId.equals(activeNetworkId.getValue())) {
-            activeNetworkId.setValue(networkId);
+    public void setActiveNetwork(NetworkEntity network) {
+        String networkId = network.id;
+        if (!networkId.equals(activeNetworkId.getValue())) {
+            connectionGeneration.incrementAndGet();
+            String root = network.mqttRoot == null || network.mqttRoot.trim().isEmpty() ? networkId : network.mqttRoot;
+            mqttTransport.setNetworkConfig(networkId, root, "7F10/21A0");
+            mqttTransport.disconnect();
+            directTransport.setNetworkRoot(networkId);
+            connectionState.setValue(ConnectionState.DISCONNECTED);
+            hierarchyManager.selectNetwork(networkId);
             userSerialCache.clear();
             prewarmUserSerialCache(networkId);
-            mqttTransport.setNetworkConfig(networkId, "7F10/21A0");
-            directTransport.setNetworkRoot(networkId);
-            if (repository.getSubjectDao() != null && repository.getExecutorService() != null) {
-                repository.getExecutorService().execute(() -> {
-                    List<SubjectEntity> subjects = repository.getSubjectDao().getSubjectsForNetworkSync(networkId);
-                    hierarchyManager.switchNetwork(networkId, subjects);
-                });
-            }
+            activeNetworkId.setValue(networkId);
         }
     }
 
@@ -263,6 +273,7 @@ public class TelemetryViewModel extends AndroidViewModel {
     }
 
     public void startMockMode() {
+        connectionGeneration.incrementAndGet();
         mqttTransport.disconnect();
         directTransport.disconnect();
         mockGenerator.start();
@@ -274,6 +285,7 @@ public class TelemetryViewModel extends AndroidViewModel {
     }
 
     public void startMqttMode(String brokerUrl, String clientId, BrokerSecurity security) {
+        final long generation = connectionGeneration.incrementAndGet();
         mockGenerator.stop();
         directTransport.disconnect();
         connectionState.postValue(ConnectionState.CONNECTING);
@@ -281,17 +293,17 @@ public class TelemetryViewModel extends AndroidViewModel {
         mqttTransport.connect(brokerUrl, clientId, security, new MqttTransportManager.ConnectionCallback() {
             @Override
             public void onConnected() {
-                connectionState.postValue(ConnectionState.CONNECTED);
+                if (connectionGeneration.get() == generation) connectionState.postValue(ConnectionState.CONNECTED);
             }
 
             @Override
             public void onDisconnected(String reason) {
-                connectionState.postValue(ConnectionState.DISCONNECTED);
+                if (connectionGeneration.get() == generation) connectionState.postValue(ConnectionState.DISCONNECTED);
             }
 
             @Override
             public void onError(String error) {
-                connectionState.postValue(ConnectionState.DISCONNECTED);
+                if (connectionGeneration.get() == generation) connectionState.postValue(ConnectionState.DISCONNECTED);
             }
         });
     }
@@ -300,26 +312,40 @@ public class TelemetryViewModel extends AndroidViewModel {
      * Прямое подключение к Edge по локальному Wi-Fi без внешнего брокера (US-11, AC-07).
      */
     public void startDirectWifiMode(String host, int port) {
+        startDirectWifiMode(host, port, false);
+    }
+
+    public void startStandDirectTelemetry(int port) {
+        startDirectWifiMode("127.0.0.1", port, true);
+    }
+
+    private void startDirectWifiMode(String host, int port, boolean standTelemetryOnly) {
+        final long generation = connectionGeneration.incrementAndGet();
         mockGenerator.stop();
         mqttTransport.disconnect();
         connectionState.postValue(ConnectionState.CONNECTING);
 
-        directTransport.connect(host, port, new DirectConnectionManager.ConnectionCallback() {
+        DirectConnectionManager.ConnectionCallback callback = new DirectConnectionManager.ConnectionCallback() {
             @Override
             public void onConnected() {
-                connectionState.postValue(ConnectionState.DIRECT_WIFI);
+                if (connectionGeneration.get() == generation) connectionState.postValue(ConnectionState.DIRECT_WIFI);
             }
 
             @Override
             public void onDisconnected(String reason) {
-                connectionState.postValue(ConnectionState.DISCONNECTED);
+                if (connectionGeneration.get() == generation) connectionState.postValue(ConnectionState.DISCONNECTED);
             }
 
             @Override
             public void onError(String error) {
-                connectionState.postValue(ConnectionState.DISCONNECTED);
+                if (connectionGeneration.get() == generation) connectionState.postValue(ConnectionState.DISCONNECTED);
             }
-        });
+        };
+        if (standTelemetryOnly) {
+            directTransport.connectStandTelemetry(port, callback);
+        } else {
+            directTransport.connect(host, port, callback);
+        }
     }
 
     public DirectConnectionManager getDirectTransport() {
@@ -328,6 +354,7 @@ public class TelemetryViewModel extends AndroidViewModel {
 
     @Override
     protected void onCleared() {
+        connectionGeneration.incrementAndGet();
         super.onCleared();
         mockGenerator.stop();
         mqttTransport.disconnect();

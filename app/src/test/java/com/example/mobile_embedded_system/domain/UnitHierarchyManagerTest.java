@@ -175,7 +175,7 @@ public class UnitHierarchyManagerTest {
 
         @Override
         public void insert(SubjectEntity subject) {
-            deleteById(subject.id);
+            subjects.removeIf(s -> subject.networkId.equals(s.networkId) && subject.id.equals(s.id));
             subjects.add(subject);
         }
 
@@ -189,11 +189,6 @@ public class UnitHierarchyManagerTest {
         @Override
         public List<SubjectEntity> getAllSubjectsSync() {
             return new ArrayList<>(subjects);
-        }
-
-        @Override
-        public void deleteById(String id) {
-            subjects.removeIf(s -> s.id.equals(id));
         }
 
         @Override
@@ -223,8 +218,11 @@ public class UnitHierarchyManagerTest {
         }
 
         @Override
-        public SubjectEntity getSubjectByIdSync(String id) {
-            return findById(id);
+        public SubjectEntity getSubjectByIdSync(String networkId, String id) {
+            for (SubjectEntity s : subjects) {
+                if (networkId.equals(s.networkId) && id.equals(s.id)) return s;
+            }
+            return null;
         }
 
         @Override
@@ -638,10 +636,7 @@ public class UnitHierarchyManagerTest {
         FakeSubjectDao dao = new FakeSubjectDao();
         UnitHierarchyManager m = new UnitHierarchyManager(dao, Runnable::run);
         m.switchNetwork("mesh-b", null);
-        boolean hasB = false;
-        for (SubjectEntity s : dao.subjects) {
-            if ("mesh-b".equals(s.networkId)) hasB = true;
-        }
-        assertTrue(hasB);
+        assertTrue(dao.getSubjectsForNetworkSync("mesh-b").isEmpty());
+        assertEquals(7, dao.getSubjectsForNetworkSync("mesh-a").size());
     }
 }

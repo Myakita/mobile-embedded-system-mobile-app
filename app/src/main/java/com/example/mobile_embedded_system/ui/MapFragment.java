@@ -8,6 +8,7 @@ import androidx.navigation.fragment.NavHostFragment;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -25,6 +26,7 @@ import android.widget.TextView;
 import android.widget.LinearLayout;
 
 import androidx.annotation.NonNull;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.app.AppCompatDelegate;
 import androidx.core.view.WindowCompat;
@@ -215,6 +217,10 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
                     textLinkStatus.setText("СВЯЗЬ: ЭФИР (MQTT)");
                     textLinkStatus.setTextColor(resolveThemeColor(R.attr.appStatusOk));
                     break;
+                case DIRECT_WIFI:
+                    textLinkStatus.setText("СВЯЗЬ: DIRECT WI-FI");
+                    textLinkStatus.setTextColor(resolveThemeColor(R.attr.appStatusOk));
+                    break;
                 case DISCONNECTED:
                     textLinkStatus.setText("СВЯЗЬ: ОТКЛЮЧЕНО [TAP]");
                     textLinkStatus.setTextColor(resolveThemeColor(R.attr.appStatusCritical));
@@ -265,6 +271,18 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
         });
 
         textLinkStatus.setOnClickListener(v -> {
+            if (standBroker != null && standBroker.getDirectTelemetryPort() > 0
+                    && (requireContext().getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+                new AlertDialog.Builder(requireContext())
+                        .setItems(new String[]{"Direct Wi-Fi (стенд)", "MQTT (стенд)"}, (dialog, selected) -> {
+                            if (selected == 0) {
+                                viewModel.startStandDirectTelemetry(standBroker.getDirectTelemetryPort());
+                            } else {
+                                startMqtt();
+                            }
+                        }).show();
+                return;
+            }
             isMqttMode = !isMqttMode;
             if (isMqttMode) {
                 startMqtt();
@@ -1118,7 +1136,9 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
     @Override
     public void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
-        mapView.onSaveInstanceState(outState);
+        if (mapView != null) {
+            mapView.onSaveInstanceState(outState);
+        }
     }
 
     @Override

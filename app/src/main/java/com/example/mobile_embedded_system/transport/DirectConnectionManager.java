@@ -14,11 +14,13 @@ import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -58,6 +60,7 @@ public class DirectConnectionManager {
     );
 
     private Socket socket;
+    private long connectionGeneration;
     private DataInputStream inStream;
     private DataOutputStream outStream;
     private final AtomicBoolean isRunning = new AtomicBoolean(false);
@@ -75,7 +78,8 @@ public class DirectConnectionManager {
         this.diagnosticsModel = (diagnosticsModel != null) ? diagnosticsModel : new PacketDiagnosticsModel();
     }
 
-    public void setNetworkRoot(String root) {
+    public synchronized void setNetworkRoot(String root) {
+        if (!root.equals(networkRoot)) disconnect();
         this.networkRoot = root;
     }
 
@@ -87,79 +91,90 @@ public class DirectConnectionManager {
      * Асинхронное прямое подключение к Wi-Fi AP Edge-устройства.
      */
     public synchronized void connect(String host, int port, ConnectionCallback callback) {
-        if (isConnected()) {
+        connect(host, port, false, callback);
+    }
+
+    public synchronized void connectStandTelemetry(int port, ConnectionCallback callback) {
+        connect("127.0.0.1", port, true, callback);
+    }
+
+    private void connect(String host, int port, boolean standTelemetryOnly, ConnectionCallback callback) {
+        if (isConnected() && !standTelemetryOnly && outStream != null) {
             if (callback != null) callback.onConnected();
             return;
         }
 
         disconnect();
         isRunning.set(true);
-
-        networkExecutor.execute(() -> {
-            try {
-                String targetHost = (host != null && !host.trim().isEmpty()) ? host : DEFAULT_EDGE_HOST;
-                int targetPort = (port > 0) ? port : DEFAULT_EDGE_PORT;
-
-                Log.i(TAG, "Установка прямого Wi-Fi соединения с Edge [" + targetHost + ":" + targetPort + "]...");
-                socket = new Socket();
-                socket.connect(new InetSocketAddress(targetHost, targetPort), 5000);
-                socket.setSoTimeout(0); // Бесконечный тайм-аут чтения входящего потока
-
-                inStream = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
-                outStream = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
-
-                diagnosticsModel.setConnectionState("DIRECT_WIFI");
-                diagnosticsModel.setLastReconnectTimestampMs(System.currentTimeMillis());
-                diagnosticsModel.setBrokerUrl("direct://" + targetHost + ":" + targetPort);
-
-                Log.i(TAG, "Прямое Wi-Fi соединение успешно установлено");
-                if (callback != null) {
-                    callback.onConnected();
-                }
-
-                startReadLoop(callback);
-
-            } catch (IOException e) {
-                Log.e(TAG, "Ошибка прямого Wi-Fi подключения к Edge: " + e.getMessage());
-                disconnect();
-                if (callback != null) {
-                    callback.onError("Сбой прямого Wi-Fi подключения: " + e.getMessage());
-                }
-            }
-        });
+        final long generation = connectionGeneration;
+        final String sessionNetwork = networkRoot;
+        final String targetHost = host != null && !host.trim().isEmpty() ? host : DEFAULT_EDGE_HOST;
+        final int targetPort = port > 0 ? port : DEFAULT_EDGE_PORT;
+        networkExecutor.execute(() ->
+                runConnection(targetHost, targetPort, standTelemetryOnly, callback, sessionNetwork, generation));
     }
 
-    /**
-     * Цикл непрерывного чтения бинарных кадров из сокета.
-     */
-    private void startReadLoop(ConnectionCallback callback) {
-        byte[] buffer = new byte[1024];
-
-        while (isRunning.get() && socket != null && !socket.isClosed()) {
-            try {
-                // Поддержка потокового чтения LMashPayload (54 байта) или кадров с длиной
-                int bytesRead = inStream.read(buffer);
-                if (bytesRead < 0) {
-                    Log.w(TAG, "Прямое соединение закрыто удаленным Edge-устройством");
-                    break;
+    private void runConnection(String host, int port, boolean standTelemetryOnly, ConnectionCallback callback,
+                               String sessionNetwork, long generation) {
+        try (Socket connection = new Socket()) {
+            synchronized (this) {
+                if (generation != connectionGeneration) return;
+                socket = connection;
+            }
+            connection.connect(new InetSocketAddress(host, port), 5000);
+            DataInputStream reader = new DataInputStream(new BufferedInputStream(connection.getInputStream()));
+            synchronized (this) {
+                if (generation != connectionGeneration) return;
+                inStream = reader;
+                if (!standTelemetryOnly) {
+                    outStream = new DataOutputStream(new BufferedOutputStream(connection.getOutputStream()));
                 }
-
-                if (bytesRead >= LMashPayload.PAYLOAD_SIZE) {
-                    byte[] packetData = new byte[bytesRead];
-                    System.arraycopy(buffer, 0, packetData, 0, bytesRead);
-                    processDirectIncomingPacket(packetData);
-                }
-            } catch (IOException e) {
-                if (isRunning.get()) {
-                    Log.w(TAG, "Разрыв прямого Wi-Fi соединения: " + e.getMessage());
-                }
-                break;
+                diagnosticsModel.setConnectionState("DIRECT_WIFI");
+                diagnosticsModel.setLastReconnectTimestampMs(System.currentTimeMillis());
+                diagnosticsModel.setBrokerUrl("direct://" + host + ":" + port);
+                Log.i(TAG, "Прямое Wi-Fi соединение успешно установлено");
+                if (callback != null) callback.onConnected();
+            }
+            startReadLoop(reader, sessionNetwork, generation, standTelemetryOnly);
+            synchronized (this) {
+                if (generation != connectionGeneration) return;
+                disconnect();
+                if (callback != null) callback.onDisconnected("Прямое Wi-Fi соединение разорвано");
+            }
+        } catch (IOException e) {
+            synchronized (this) {
+                if (generation != connectionGeneration) return;
+                Log.e(TAG, "Ошибка прямого Wi-Fi подключения к Edge: " + e.getMessage(), e);
+                disconnect();
+                if (callback != null) callback.onError("Сбой прямого Wi-Fi подключения: " + e.getMessage());
             }
         }
+    }
 
-        disconnect();
-        if (callback != null) {
-            callback.onDisconnected("Прямое Wi-Fi соединение разорвано");
+    private void startReadLoop(DataInputStream reader, String sessionNetwork, long generation,
+                               boolean standTelemetryOnly) throws IOException {
+        byte[] buffer = new byte[1024];
+        while (true) {
+            int length;
+            if (standTelemetryOnly) {
+                try {
+                    length = reader.readUnsignedShort();
+                } catch (EOFException e) {
+                    return;
+                }
+                if (length != LMashPayload.PAYLOAD_SIZE) {
+                    throw new IOException("Некорректная длина кадра телеметрии стенда: " + length);
+                }
+                reader.readFully(buffer, 0, length);
+            } else {
+                length = reader.read(buffer);
+                if (length < 0) return;
+                if (length < LMashPayload.PAYLOAD_SIZE) continue;
+            }
+            synchronized (this) {
+                if (generation != connectionGeneration || !sessionNetwork.equals(networkRoot)) return;
+                processDirectIncomingPacket(Arrays.copyOf(buffer, length));
+            }
         }
     }
 
@@ -209,7 +224,7 @@ public class DirectConnectionManager {
             }
 
             // In-memory дедупликация (AC-07.3, Архитектура v3 §13)
-            String packetKey = payload.getDeviceSerial() + ":" + payload.getSequence();
+            String packetKey = networkRoot + "/" + payload.getDeviceSerial() + ":" + payload.getSequence();
             synchronized (dedupCache) {
                 if (dedupCache.contains(packetKey)) {
                     diagnosticsModel.incrementDuplicatesDropped();
@@ -260,7 +275,7 @@ public class DirectConnectionManager {
     }
 
     public synchronized boolean sendCommandDirect(TacticalCommand command, long sourceId, long keyId) {
-        if (!isConnected()) {
+        if (!isConnected() || outStream == null) {
             return false;
         }
 
@@ -269,7 +284,7 @@ public class DirectConnectionManager {
             LMashPayload payload = command.toLMashPayload(seq, sourceId);
             byte[] bytes = payload.toBytes();
 
-            if (keyId != 0L && keyStoreManager.getProfile(keyId) != null) {
+            if (keyId != 0L) {
                 byte[] encryptedBody = keyStoreManager.encrypt(keyId, bytes);
                 ByteBuffer envelope = ByteBuffer.allocate(1 + 8 + encryptedBody.length);
                 envelope.order(ByteOrder.LITTLE_ENDIAN);
@@ -290,11 +305,12 @@ public class DirectConnectionManager {
     }
 
     public synchronized void disconnect() {
+        connectionGeneration++;
         isRunning.set(false);
         try {
+            if (socket != null && !socket.isClosed()) socket.close();
             if (inStream != null) inStream.close();
             if (outStream != null) outStream.close();
-            if (socket != null && !socket.isClosed()) socket.close();
         } catch (IOException ignored) {
         } finally {
             inStream = null;

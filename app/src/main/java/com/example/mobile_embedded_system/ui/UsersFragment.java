@@ -14,6 +14,7 @@ import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.fragment.app.Fragment;
+import androidx.lifecycle.LiveData;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.navigation.fragment.NavHostFragment;
 import androidx.recyclerview.widget.LinearLayoutManager;
@@ -39,6 +40,7 @@ public class UsersFragment extends Fragment {
     private TelemetryViewModel viewModel;
     private UsersAdapter adapter;
     private final Map<Long, TelemetryEntity> squadData = new HashMap<>();
+    private final List<LiveData<TelemetryEntity>> squadSources = new ArrayList<>();
 
     private TextView textUserCountSummary;
     private EditText editUserSearch;
@@ -186,9 +188,26 @@ public class UsersFragment extends Fragment {
     }
 
     private void observeSquadTelemetry() {
-        List<Long> squadIds = viewModel.getSquadUserIds();
-        for (long userId : squadIds) {
-            viewModel.getLatestTelemetry(userId).observe(getViewLifecycleOwner(), entity -> {
+        subscribeToSquad();
+        // The hierarchy is loaded from the DB asynchronously and the squad is empty until then:
+        // rebuild the subscriptions once the active network's hierarchy is in.
+        viewModel.getLoadedHierarchy().observe(getViewLifecycleOwner(), network -> {
+            if (network != null && network.equals(viewModel.getActiveNetworkId().getValue())) {
+                subscribeToSquad();
+            }
+        });
+    }
+
+    private void subscribeToSquad() {
+        for (LiveData<TelemetryEntity> source : squadSources) {
+            source.removeObservers(getViewLifecycleOwner());
+        }
+        squadSources.clear();
+        squadData.clear();
+        for (long userId : viewModel.getSquadUserIds()) {
+            LiveData<TelemetryEntity> source = viewModel.getLatestTelemetry(userId);
+            squadSources.add(source);
+            source.observe(getViewLifecycleOwner(), entity -> {
                 if (entity != null) {
                     squadData.put(entity.userId, entity);
                     applyFilterAndSearch();
