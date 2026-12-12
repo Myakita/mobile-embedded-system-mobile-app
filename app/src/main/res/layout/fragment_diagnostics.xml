@@ -125,7 +125,7 @@
                         style="@style/Text.Label"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="TELEMETRY" />
+                        android:text="@string/diag_stat_telemetry" />
                     <TextView
                         android:id="@+id/textStatTelemetry"
                         style="@style/Text.Value"
@@ -145,7 +145,7 @@
                         style="@style/Text.Label"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="COMMAND" />
+                        android:text="@string/diag_stat_command" />
                     <TextView
                         android:id="@+id/textStatCommand"
                         style="@style/Text.Value"
@@ -177,7 +177,7 @@
                         style="@style/Text.Label"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="ДУБЛИ (DROPPED)" />
+                        android:text="@string/diag_stat_duplicates" />
                     <TextView
                         android:id="@+id/textStatDuplicates"
                         style="@style/Text.Value"
@@ -196,7 +196,7 @@
                         style="@style/Text.Label"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="ОШИБКИ CRYPTO" />
+                        android:text="@string/diag_stat_crypto_errors" />
                     <TextView
                         android:id="@+id/textStatCryptoErrors"
                         style="@style/Text.Value"
@@ -296,7 +296,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="DEVICE SERIAL: --"
+                android:text="@string/diag_device_serial_empty"
                 android:textSize="12sp" />
 
             <TextView
@@ -305,7 +305,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="LAST SEQUENCE: --"
+                android:text="@string/diag_last_sequence_empty"
                 android:textSize="12sp" />
 
             <TextView
@@ -314,7 +314,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="LAST TIMESTAMP: --"
+                android:text="@string/diag_last_timestamp_empty"
                 android:textSize="12sp" />
 
             <TextView
@@ -323,7 +323,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="LAST SEEN: --"
+                android:text="@string/diag_last_seen_empty"
                 android:textColor="?attr/appStatusOk"
                 android:textSize="12sp" />
         </LinearLayout>

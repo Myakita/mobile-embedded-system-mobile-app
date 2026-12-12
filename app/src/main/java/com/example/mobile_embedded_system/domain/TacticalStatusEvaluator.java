@@ -6,9 +6,20 @@ package com.example.mobile_embedded_system.domain;
 public final class TacticalStatusEvaluator {
 
     public enum Status {
-        OK,
-        WARNING,
-        CRITICAL
+        OK("НОРМА"),
+        WARNING("ВНИМАНИЕ"),
+        CRITICAL("КРИТИЧНО");
+
+        private final String label;
+
+        Status(String label) {
+            this.label = label;
+        }
+
+        /** Русская подпись статуса для экрана (name() остаётся служебным идентификатором). */
+        public String getLabel() {
+            return label;
+        }
     }
 
     private TacticalStatusEvaluator() {

@@ -46,7 +46,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="ID: 1001  |  S/N: 99881100"
+                android:text="@string/user_row_sub_info_sample"
                 android:textColor="?attr/appInk2"
                 android:textSize="11sp" />
         </LinearLayout>
@@ -64,7 +64,7 @@
                 style="@style/Text.Value"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="72 BPM  •  36.6 °C"
+                android:text="@string/user_row_vitals_sample"
                 android:textColor="?attr/appInk"
                 android:textSize="12sp" />
 

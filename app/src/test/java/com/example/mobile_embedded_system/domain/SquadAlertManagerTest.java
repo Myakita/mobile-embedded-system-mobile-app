@@ -89,13 +89,13 @@ public class SquadAlertManagerTest {
     public void bradycardiaReasonText() {
         SquadAlertManager.AlertInfo a = alertManager.processTelemetry(soldier(1001L, 40, 36.6));
         assertNotNull(a);
-        assertEquals("БРАДИКАРДИЯ / ШОК (40 BPM)", a.reason);
+        assertEquals("БРАДИКАРДИЯ / ШОК (40 уд/мин)", a.reason);
     }
 
     @Test
     public void tachycardiaReasonText() {
         SquadAlertManager.AlertInfo a = alertManager.processTelemetry(soldier(1001L, 135, 36.6));
-        assertEquals("ТАХИКАРДИЯ (135 BPM)", a.reason);
+        assertEquals("ТАХИКАРДИЯ (135 уд/мин)", a.reason);
     }
 
     @Test

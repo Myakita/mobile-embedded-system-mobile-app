@@ -47,6 +47,11 @@ android {
     buildFeatures {
         viewBinding = true
     }
+    lint {
+        // Литералы в макетах переносим в strings.xml по мере правок. Уровень error сломал бы сборку:
+        // часть макетов (fragment_map, fragment_device_config, ...) ещё не переведена на @string.
+        warning += "HardcodedText"
+    }
 }
 
 dependencies {
@@ -55,6 +60,8 @@ dependencies {
     implementation(libs.constraintlayout)
     implementation(libs.material)
     testImplementation(libs.junit)
+    // Настоящая SQLite на JVM: тест миграций исполняет реальный SQL, а не сверяет строки
+    testImplementation(libs.sqlite.jdbc)
     androidTestImplementation(libs.espresso.core)
     androidTestImplementation(libs.ext.junit)
     // Room Database

@@ -1,18 +1,35 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <!-- Базовая тема (День / Прибор по night-моду) -->
+    <!-- Базовая тема (День / Прибор по night-моду: значения цветов берутся из values/ и values-night/colors.xml).
+         Единственное определение: дубль в values-night/ удалён, чтобы атрибуты не расходились. -->
     <style name="Theme.UnitMonitor" parent="Theme.MaterialComponents.DayNight.NoActionBar">
         <item name="colorPrimary">@color/accent</item>
+        <item name="colorOnPrimary">@color/accent_ink</item>
+        <item name="colorOnSurface">@color/ink</item>
+        <item name="colorOnBackground">@color/ink</item>
         <item name="android:colorBackground">@color/bg</item>
+        <item name="android:windowBackground">@color/bg</item>
         <item name="colorSurface">@color/surface</item>
+        <!-- Системные полосы в цвет фона; @color/bg различается в values/ и values-night/ (ДЕНЬ / ПРИБОР).
+             Блэкаут переопределяет их на blackout_bg. -->
+        <item name="android:statusBarColor">@color/bg</item>
+        <item name="android:navigationBarColor">@color/bg</item>
 
         <item name="appBg">@color/bg</item>
         <item name="appSurface">@color/surface</item>
+        <item name="appSurfaceSunk">@color/surface_sunk</item>
         <item name="appInk">@color/ink</item>
         <item name="appInk2">@color/ink_2</item>
+        <item name="appInk3">@color/ink_3</item>
         <item name="appHairline">@color/hairline</item>
+        <item name="appHairlineStrong">@color/hairline_strong</item>
+        <item name="appAccent">@color/accent</item>
+        <item name="appAccentInk">@color/accent_ink</item>
         <item name="appStatusOk">@color/status_ok</item>
         <item name="appStatusWarning">@color/status_warning</item>
         <item name="appStatusCritical">@color/status_critical</item>
+        <item name="appStatusOffline">@color/status_offline</item>
+        <item name="appEmergencyBg">@color/status_emergency_bg</item>
+        <item name="appEmergencyText">@color/status_emergency_text</item>
 
         <item name="shapeAppearanceSmallComponent">@style/Shape.InstrumentNone</item>
         <item name="shapeAppearanceMediumComponent">@style/Shape.InstrumentNone</item>
@@ -22,27 +39,40 @@
         <item name="elevationOverlayEnabled">false</item>
     </style>
 
-    <!-- Тема: Светомаскировка (амбра, §6.4 ТЗ) -->
-    <style name="Theme.UnitMonitor.Blackout" parent="Theme.MaterialComponents.NoActionBar">
+    <!-- Тема: Светомаскировка (амбра, §6.4 ТЗ). Наследует DayNight-тему и всегда
+         применяется вместе с MODE_NIGHT_YES (ThemeManager), поэтому тёмные варианты
+         Material-виджетов, диалогов и системных полей согласованы с амбровой палитрой. -->
+    <style name="Theme.UnitMonitor.Blackout" parent="Theme.UnitMonitor">
         <item name="colorPrimary">@color/blackout_accent</item>
+        <item name="colorOnPrimary">@color/blackout_accent_ink</item>
+        <item name="colorOnSurface">@color/blackout_ink</item>
+        <item name="colorOnBackground">@color/blackout_ink</item>
+        <item name="colorError">@color/blackout_status_critical</item>
         <item name="android:colorBackground">@color/blackout_bg</item>
+        <item name="android:windowBackground">@color/blackout_bg</item>
+        <item name="android:statusBarColor">@color/blackout_bg</item>
+        <item name="android:navigationBarColor">@color/blackout_bg</item>
+        <item name="android:textColorPrimary">@color/blackout_ink</item>
+        <item name="android:textColorSecondary">@color/blackout_ink_2</item>
+        <item name="android:textColorHint">@color/blackout_ink_3</item>
         <item name="colorSurface">@color/blackout_surface</item>
 
         <item name="appBg">@color/blackout_bg</item>
         <item name="appSurface">@color/blackout_surface</item>
+        <item name="appSurfaceSunk">@color/blackout_surface_sunk</item>
         <item name="appInk">@color/blackout_ink</item>
         <item name="appInk2">@color/blackout_ink_2</item>
+        <item name="appInk3">@color/blackout_ink_3</item>
         <item name="appHairline">@color/blackout_hairline</item>
+        <item name="appHairlineStrong">@color/blackout_hairline_strong</item>
+        <item name="appAccent">@color/blackout_accent</item>
+        <item name="appAccentInk">@color/blackout_accent_ink</item>
         <item name="appStatusOk">@color/blackout_status_ok</item>
         <item name="appStatusWarning">@color/blackout_status_warning</item>
         <item name="appStatusCritical">@color/blackout_status_critical</item>
-
-        <item name="shapeAppearanceSmallComponent">@style/Shape.InstrumentNone</item>
-        <item name="shapeAppearanceMediumComponent">@style/Shape.InstrumentNone</item>
-        <item name="shapeAppearanceLargeComponent">@style/Shape.InstrumentNone</item>
-        <item name="colorControlHighlight">@android:color/transparent</item>
-        <item name="android:stateListAnimator">@null</item>
-        <item name="elevationOverlayEnabled">false</item>
+        <item name="appStatusOffline">@color/blackout_status_offline</item>
+        <item name="appEmergencyBg">@color/blackout_status_emergency_bg</item>
+        <item name="appEmergencyText">@color/blackout_status_emergency_text</item>
     </style>
 
     <style name="Shape.InstrumentNone" parent="">

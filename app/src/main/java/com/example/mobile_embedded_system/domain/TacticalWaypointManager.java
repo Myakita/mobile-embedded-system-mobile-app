@@ -37,10 +37,33 @@ public class TacticalWaypointManager {
     }
 
     /**
-     * Персональное назначение боевой задачи бойцу.
+     * Персональное назначение боевой задачи бойцу. Прежняя цель бойца снимается, а её точка
+     * удаляется, если больше ни за кем не закреплена (иначе метки копились бы на карте).
+     *
+     * @return удалённая прежняя точка бойца либо null, если бойцу ничего не было назначено
      */
-    public synchronized void assignTargetToUnit(long userId, long waypointId) {
-        unitTargetAssignments.put(userId, waypointId);
+    public synchronized Waypoint assignTargetToUnit(long userId, long waypointId) {
+        Long previousId = unitTargetAssignments.put(userId, waypointId);
+        if (previousId == null || previousId == waypointId) {
+            return null;
+        }
+        if (unitTargetAssignments.containsValue(previousId)) {
+            return null;
+        }
+        Waypoint previous = findById(previousId);
+        if (previous != null) {
+            waypoints.remove(previous);
+        }
+        return previous;
+    }
+
+    private Waypoint findById(long id) {
+        for (Waypoint wp : waypoints) {
+            if (wp.getId() == id) {
+                return wp;
+            }
+        }
+        return null;
     }
 
     /**
@@ -51,16 +74,76 @@ public class TacticalWaypointManager {
         if (wpId == null) {
             return null;
         }
-        for (Waypoint wp : waypoints) {
-            if (wp.getId() == wpId) {
-                return wp;
-            }
-        }
-        return null;
+        return findById(wpId);
     }
 
     public synchronized void clearTargetForUnit(long userId) {
         unitTargetAssignments.remove(userId);
+    }
+
+    /**
+     * Снимает цель бойца вместе с её точкой (HOLD, RETURN, отмена приказа).
+     *
+     * @return удалённая точка либо null, если у бойца цели не было
+     */
+    public synchronized Waypoint removeWaypointOfUnit(long userId) {
+        Long wpId = unitTargetAssignments.remove(userId);
+        if (wpId == null) {
+            return null;
+        }
+        Waypoint wp = findById(wpId);
+        if (wp != null && !unitTargetAssignments.containsValue(wpId)) {
+            waypoints.remove(wp);
+        }
+        return wp;
+    }
+
+    /**
+     * Проверка достижения цели бойцом по единому порогу
+     * {@link TacticalNavigationCalculator#TARGET_REACHED_THRESHOLD_METERS}. Если цель достигнута,
+     * назначение и точка снимаются.
+     *
+     * @param observedAtMs время получения кадра; кадр, пришедший раньше создания точки, достижение
+     *                     не засчитывает (старый кадр рядом с новой целью не должен её гасить)
+     * @return достигнутая и удалённая точка либо null
+     */
+    public synchronized Waypoint pollReachedTarget(long userId, double lat, double lon, long observedAtMs) {
+        Waypoint target = getAssignedWaypointForUnit(userId);
+        if (target == null || observedAtMs < target.getTimestampMs()) {
+            return null;
+        }
+        double distance = TacticalNavigationCalculator.calculateDistanceMeters(
+                lat, lon, target.getLatitude(), target.getLongitude());
+        if (!TacticalNavigationCalculator.hasReachedTarget(distance)) {
+            return null;
+        }
+        return removeWaypointOfUnit(userId);
+    }
+
+    /**
+     * Ближайшая точка в радиусе maxMeters от координаты (для долгого нажатия по метке).
+     */
+    public synchronized Waypoint findNearest(double lat, double lon, double maxMeters) {
+        Waypoint best = null;
+        double bestDistance = maxMeters;
+        for (Waypoint wp : waypoints) {
+            double d = TacticalNavigationCalculator.calculateDistanceMeters(
+                    lat, lon, wp.getLatitude(), wp.getLongitude());
+            if (d <= bestDistance) {
+                bestDistance = d;
+                best = wp;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Полный сброс ориентиров и назначений (смена сети): ориентиры одной сети не переносятся в другую.
+     */
+    public synchronized void clear() {
+        waypoints.clear();
+        unitTargetAssignments.clear();
+        nextId = 1L;
     }
 
     public synchronized List<Waypoint> getWaypoints() {

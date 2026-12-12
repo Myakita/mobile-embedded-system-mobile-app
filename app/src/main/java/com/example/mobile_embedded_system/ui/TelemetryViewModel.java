@@ -8,7 +8,9 @@ import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.Transformations;
 
+import com.example.mobile_embedded_system.data.MockSquadSimulator;
 import com.example.mobile_embedded_system.data.MockTelemetryGenerator;
+import com.example.mobile_embedded_system.data.DeviceOpResult;
 import com.example.mobile_embedded_system.data.TelemetryRepository;
 import com.example.mobile_embedded_system.data.local.DeviceConfigEntity;
 import com.example.mobile_embedded_system.data.local.DeviceEntity;
@@ -40,6 +42,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -56,6 +59,41 @@ public class TelemetryViewModel extends AndroidViewModel {
         CONNECTED,
         DIRECT_WIFI,
         MOCK_MODE
+    }
+
+    /**
+     * Выбранный способ связи. Живёт в ViewModel, а не во фрагменте: пересоздание экрана
+     * (смена темы, поворот) не должно сбрасывать режим.
+     */
+    public enum LinkMode {
+        MOCK,
+        MQTT,
+        DIRECT
+    }
+
+    /**
+     * Итог попытки отдать приказ. accepted: приказ принят к исполнению (в режиме имитатора
+     * применён к генератору, в реальном режиме передан в эфир). sentOverAir: приказ действительно
+     * ушёл в MQTT или Direct. reason заполнен только при отказе.
+     */
+    public static final class DispatchResult {
+        public final boolean accepted;
+        public final boolean sentOverAir;
+        public final String reason;
+
+        private DispatchResult(boolean accepted, boolean sentOverAir, String reason) {
+            this.accepted = accepted;
+            this.sentOverAir = sentOverAir;
+            this.reason = reason;
+        }
+
+        static DispatchResult accepted(boolean sentOverAir) {
+            return new DispatchResult(true, sentOverAir, null);
+        }
+
+        static DispatchResult rejected(String reason) {
+            return new DispatchResult(false, false, reason);
+        }
     }
 
     public enum ExportFormat {
@@ -99,19 +137,113 @@ public class TelemetryViewModel extends AndroidViewModel {
     private long activeUserId = 1001L;
     private boolean isTrackUp = false;
 
+    private volatile LinkMode linkMode = LinkMode.MOCK;
+    private final MutableLiveData<LinkMode> linkModeLive = new MutableLiveData<>(LinkMode.MOCK);
+    private boolean standAutostartClaimed = false;
+
+    // Состав сети грузится из БД асинхронно; пока он не загружен, имитатор не пишет данных.
+    private volatile boolean rosterReady = false;
+    private final AtomicLong rosterEpoch = new AtomicLong();
+
     public TelemetryViewModel(@NonNull Application application) {
         super(application);
         this.repository = new TelemetryRepository(application);
         this.keyStoreManager = new KeyStoreManager();
-        this.mockGenerator = new MockTelemetryGenerator(this);
+        this.mockGenerator = new MockTelemetryGenerator(new MockTelemetryGenerator.Host() {
+            @Override
+            public String getActiveNetworkId() {
+                String id = activeNetworkId.getValue();
+                return id != null ? id : "mesh-a";
+            }
+
+            @Override
+            public List<MockSquadSimulator.Member> getRoster() {
+                return buildMockRoster();
+            }
+
+            @Override
+            public void onTelemetry(TelemetryEntity entity) {
+                insertTelemetry(entity);
+            }
+        });
         this.mqttTransport = new MqttTransportManager(repository, keyStoreManager);
         this.directTransport = new DirectConnectionManager(repository, keyStoreManager, mqttTransport.getDiagnosticsModel());
         this.waypointManager = new TacticalWaypointManager();
         this.hierarchyManager = new UnitHierarchyManager(repository.getSubjectDao(), repository.getExecutorService());
 
         this.hierarchyManager.setOnNetworkLoaded(() -> loadedHierarchy.postValue(hierarchyManager.getCurrentNetworkId()));
+        markRosterLoading();
         prewarmUserSerialCache("mesh-a");
+        // Единственный запуск генератора на жизнь ViewModel; ViewModel общий для всех вкладок
+        // (ViewModelProvider(requireActivity())), поэтому второго генератора быть не может.
         startMockMode();
+    }
+
+    /**
+     * Состав сети считается загруженным, когда отработала очередь репозитория после запроса
+     * загрузки (исполнитель однопоточный; вызывать только после того, как загрузка поставлена в очередь). Эпоха защищает
+     * от быстрых переключений: отметка устаревшей загрузки новую не «готовит».
+     */
+    private void markRosterLoading() {
+        final long epoch = rosterEpoch.incrementAndGet();
+        rosterReady = false;
+        if (repository.getExecutorService() != null && !repository.getExecutorService().isShutdown()) {
+            repository.getExecutorService().execute(() -> {
+                if (rosterEpoch.get() == epoch) {
+                    rosterReady = true;
+                }
+            });
+        }
+    }
+
+    /**
+     * Состав для имитатора: бойцы иерархии активной сети; демо-состав только если иерархия
+     * загружена и пуста; null, пока иерархия ещё грузится.
+     */
+    private List<MockSquadSimulator.Member> buildMockRoster() {
+        List<Long> ids = hierarchyManager.getAllUnitUserIds();
+        if (ids.isEmpty()) {
+            if (!rosterReady) {
+                return null;
+            }
+            ids = new ArrayList<>();
+            for (long demo : MockSquadSimulator.DEMO_USER_IDS) {
+                ids.add(demo);
+            }
+        }
+        List<MockSquadSimulator.Member> roster = new ArrayList<>(ids.size());
+        for (long uid : ids) {
+            roster.add(new MockSquadSimulator.Member(uid, getSerialForUser(uid)));
+        }
+        return roster;
+    }
+
+    /** Выбранный способ связи; MapFragment подписывается и не держит своего флага. */
+    public LiveData<LinkMode> getLinkMode() {
+        return linkModeLive;
+    }
+
+    private void setLinkMode(LinkMode mode) {
+        linkMode = mode;
+        linkModeLive.postValue(mode);
+    }
+
+    public boolean isMockMode() {
+        return linkMode == LinkMode.MOCK;
+    }
+
+    /**
+     * Автозапуск MQTT стенда выполняется один раз на жизнь ViewModel: возврат на вкладку «Карта»
+     * или пересоздание экрана не должны каждый раз гасить имитатор и переподключать брокер.
+     *
+     * @return true только при первом вызове
+     */
+    public boolean claimStandAutostart() {
+        if (standAutostartClaimed) {
+            return false;
+        }
+        standAutostartClaimed = true;
+        return true;
     }
 
     public List<Long> getSquadUserIds() {
@@ -179,11 +311,26 @@ public class TelemetryViewModel extends AndroidViewModel {
             mqttTransport.setNetworkConfig(networkId, root, "7F10/21A0");
             mqttTransport.disconnect();
             directTransport.setNetworkRoot(networkId);
-            connectionState.setValue(ConnectionState.DISCONNECTED);
+
+            // Цели, ориентиры и позиции имитатора принадлежат прежней сети.
+            mockGenerator.stop();
+            mockGenerator.reset();
+            waypointManager.clear();
+
+            // Отметка «состав готов» ставится в очередь после загрузки, поэтому строго после selectNetwork.
             hierarchyManager.selectNetwork(networkId);
+            markRosterLoading();
             userSerialCache.clear();
             prewarmUserSerialCache(networkId);
             activeNetworkId.setValue(networkId);
+
+            if (linkMode == LinkMode.MOCK) {
+                // Имитатор продолжает работать уже для новой сети, экран не остаётся в «ОТКЛЮЧЕНО».
+                mockGenerator.start();
+                connectionState.setValue(ConnectionState.MOCK_MODE);
+            } else {
+                connectionState.setValue(ConnectionState.DISCONNECTED);
+            }
         }
     }
 
@@ -264,18 +411,18 @@ public class TelemetryViewModel extends AndroidViewModel {
         return mqttTransport.getDiagnosticsModel();
     }
 
-    public void setUnitTarget(long userId, double targetLat, double targetLon) {
-        mockGenerator.setUnitTarget(userId, targetLat, targetLon);
-    }
-
     public void clearUnitTarget(long userId) {
         mockGenerator.clearUnitTarget(userId);
     }
 
     public void startMockMode() {
         connectionGeneration.incrementAndGet();
+        setLinkMode(LinkMode.MOCK);
         mqttTransport.disconnect();
         directTransport.disconnect();
+        // Не тащим в имитатор цели и позиции с прошлого раза (в том числе после реального эфира).
+        mockGenerator.stop();
+        mockGenerator.reset();
         mockGenerator.start();
         connectionState.postValue(ConnectionState.MOCK_MODE);
     }
@@ -286,7 +433,9 @@ public class TelemetryViewModel extends AndroidViewModel {
 
     public void startMqttMode(String brokerUrl, String clientId, BrokerSecurity security) {
         final long generation = connectionGeneration.incrementAndGet();
+        setLinkMode(LinkMode.MQTT);
         mockGenerator.stop();
+        mockGenerator.clearAllTargets();
         directTransport.disconnect();
         connectionState.postValue(ConnectionState.CONNECTING);
 
@@ -321,7 +470,9 @@ public class TelemetryViewModel extends AndroidViewModel {
 
     private void startDirectWifiMode(String host, int port, boolean standTelemetryOnly) {
         final long generation = connectionGeneration.incrementAndGet();
+        setLinkMode(LinkMode.DIRECT);
         mockGenerator.stop();
+        mockGenerator.clearAllTargets();
         mqttTransport.disconnect();
         connectionState.postValue(ConnectionState.CONNECTING);
 
@@ -438,23 +589,56 @@ public class TelemetryViewModel extends AndroidViewModel {
         });
     }
 
+    private static final String REASON_NO_LINK = "НЕТ СВЯЗИ: ПРИКАЗ НЕ ПЕРЕДАН";
+
+    private final CommandDispatcher commandDispatcher = new CommandDispatcher(this::transmit, this::storeCommand, REASON_NO_LINK);
+
+    private boolean transmit(TacticalCommand command) {
+        boolean sent = false;
+        if (directTransport.isConnected()) {
+            sent |= directTransport.sendCommandDirect(command, activeUserId);
+        }
+        if (mqttTransport.isConnected()) {
+            sent |= mqttTransport.publishCommand(command, activeUserId);
+        }
+        return sent;
+    }
+
+    private void storeCommand(long targetUserId, int commandType) {
+        String netId = activeNetworkId.getValue() != null ? activeNetworkId.getValue() : "mesh-a";
+        long now = System.currentTimeMillis();
+        repository.insertCommand(new CommandEntity(
+                UUID.randomUUID().toString(), netId, activeUserId, targetUserId, commandType, now, now));
+    }
+
+    private boolean isAuthorized(long targetUserId, String what) {
+        // Валидация прав доступа (ACL) по AC-02.2
+        if (hierarchyManager.isSubordinate(activeUserId, targetUserId)) {
+            return true;
+        }
+        Log.w("TelemetryVM", "Отказ отправки " + what + ": боец [" + activeUserId + "] не уполномочен [" + targetUserId + "]");
+        return false;
+    }
+
+    private static String notAuthorizedReason(long senderUserId, long targetUserId) {
+        return "БОЕЦ [" + senderUserId + "] НЕ УПОЛНОМОЧЕН КОМАНДОВАТЬ [" + targetUserId + "]";
+    }
+
     /**
      * Передача целеуказания подчиненному юниту (автономно + по эфиру).
      * Валидация прав субординации по ТЗ (AC-02.2) и сохранение в БД (AC-05.3).
+     * В режиме имитатора цель применяется к генератору независимо от транспорта; в реальном
+     * режиме приказ принят только если он ушёл в эфир. Метку и линию наведения рисуют только
+     * после {@code accepted}.
      */
-    public boolean dispatchTargetCommand(long targetUserId, Waypoint waypoint) {
-        if (waypoint == null) return false;
-
-        // Валидация прав доступа (ACL) по AC-02.2
-        if (!hierarchyManager.isSubordinate(activeUserId, targetUserId)) {
-            Log.w("TelemetryVM", "Отказ отправки приказа: боец [" + activeUserId + "] не уполномочен командовать [" + targetUserId + "]");
-            return false;
+    public DispatchResult dispatchTargetCommand(long targetUserId, Waypoint waypoint) {
+        if (waypoint == null) {
+            return DispatchResult.rejected("ОРИЕНТИР НЕ ЗАДАН");
+        }
+        if (!isAuthorized(targetUserId, "приказа")) {
+            return DispatchResult.rejected(notAuthorizedReason(activeUserId, targetUserId));
         }
 
-        // 1. Всегда обновляем внутренний имитатор наведения
-        setUnitTarget(targetUserId, waypoint.getLatitude(), waypoint.getLongitude());
-
-        // 2. Формируем сетевой командный пакет
         TacticalCommand command = new TacticalCommand(
                 targetUserId,
                 waypoint.getCallsign(),
@@ -462,108 +646,61 @@ public class TelemetryViewModel extends AndroidViewModel {
                 waypoint.getLongitude()
         );
 
-        // 3. Сохраняем приказ в БД (AC-05.3, DBML)
-        String netId = activeNetworkId.getValue() != null ? activeNetworkId.getValue() : "mesh-a";
-        repository.insertCommand(new CommandEntity(
-                UUID.randomUUID().toString(),
-                netId,
-                activeUserId,
-                targetUserId,
-                command.getCommandType(),
-                System.currentTimeMillis(),
-                System.currentTimeMillis()
-        ));
-
-        // 4. Отправляем в эфир MQTT или Direct Wi-Fi
-        boolean sent = false;
-        if (directTransport.isConnected()) {
-            sent |= directTransport.sendCommandDirect(command, activeUserId);
-        }
-        if (mqttTransport.isConnected()) {
-            sent |= mqttTransport.publishCommand(command, activeUserId);
-        }
-        return sent;
+        return commandDispatcher.dispatch(command, targetUserId, command.getCommandType(), isMockMode(),
+                () -> mockGenerator.setUnitTarget(targetUserId, waypoint.getLatitude(), waypoint.getLongitude()));
     }
 
     /**
      * Передача команды запроса квитанции связи (CHECK_IN) подчиненному юниту (AC-05).
      * Валидация прав субординации по ТЗ (AC-02.2) и сохранение в БД (AC-05.3).
+     * В режиме имитатора боец отвечает внеочередным кадром.
      */
     public boolean dispatchCheckInCommand(long targetUserId) {
-        // Валидация прав доступа (ACL) по AC-02.2
-        if (!hierarchyManager.isSubordinate(activeUserId, targetUserId)) {
-            Log.w("TelemetryVM", "Отказ отправки CHECK_IN: боец [" + activeUserId + "] не уполномочен опрашивать [" + targetUserId + "]");
+        if (!isAuthorized(targetUserId, "CHECK_IN")) {
             return false;
         }
-
         TacticalCommand command = TacticalCommand.createCheckIn(targetUserId);
 
-        // Сохраняем в БД (AC-05.3, DBML)
-        String netId = activeNetworkId.getValue() != null ? activeNetworkId.getValue() : "mesh-a";
-        repository.insertCommand(new CommandEntity(
-                UUID.randomUUID().toString(),
-                netId,
-                activeUserId,
-                targetUserId,
-                LMashPayload.CMD_CHECK_IN,
-                System.currentTimeMillis(),
-                System.currentTimeMillis()
-        ));
-
-        boolean sent = false;
-        if (directTransport.isConnected()) {
-            sent |= directTransport.sendCommandDirect(command, activeUserId);
-        }
-        if (mqttTransport.isConnected()) {
-            sent |= mqttTransport.publishCommand(command, activeUserId);
-        }
-        return sent;
+        return commandDispatcher.dispatch(command, targetUserId, LMashPayload.CMD_CHECK_IN, isMockMode(),
+                () -> mockGenerator.checkInUnit(targetUserId)).accepted;
     }
 
     public boolean dispatchHoldCommand(long targetUserId) {
         return dispatchHoldCommand(targetUserId, 0.0, 0.0);
     }
 
+    /**
+     * HOLD: боец останавливается, прежняя цель и её ориентир снимаются.
+     */
     public boolean dispatchHoldCommand(long targetUserId, double lat, double lon) {
-        if (!hierarchyManager.isSubordinate(activeUserId, targetUserId)) {
-            Log.w("TelemetryVM", "Отказ отправки HOLD: [" + activeUserId + "] не уполномочен [" + targetUserId + "]");
+        if (!isAuthorized(targetUserId, "HOLD")) {
             return false;
         }
         TacticalCommand command = TacticalCommand.createHold(targetUserId, lat, lon);
-        String netId = activeNetworkId.getValue() != null ? activeNetworkId.getValue() : "mesh-a";
-        repository.insertCommand(new CommandEntity(
-                UUID.randomUUID().toString(), netId, activeUserId, targetUserId,
-                LMashPayload.CMD_HOLD, System.currentTimeMillis(), System.currentTimeMillis()));
 
-        boolean sent = false;
-        if (directTransport.isConnected()) {
-            sent |= directTransport.sendCommandDirect(command, activeUserId);
+        boolean accepted = commandDispatcher.dispatch(command, targetUserId, LMashPayload.CMD_HOLD, isMockMode(),
+                () -> mockGenerator.holdUnit(targetUserId)).accepted;
+        if (accepted) {
+            waypointManager.removeWaypointOfUnit(targetUserId);
         }
-        if (mqttTransport.isConnected()) {
-            sent |= mqttTransport.publishCommand(command, activeUserId);
-        }
-        return sent;
+        return accepted;
     }
 
+    /**
+     * RETURN: целью бойца становится база (точка старта имитатора); прежний ориентир снимается.
+     */
     public boolean dispatchReturnCommand(long targetUserId) {
-        if (!hierarchyManager.isSubordinate(activeUserId, targetUserId)) {
-            Log.w("TelemetryVM", "Отказ отправки RETURN: [" + activeUserId + "] не уполномочен [" + targetUserId + "]");
+        if (!isAuthorized(targetUserId, "RETURN")) {
             return false;
         }
         TacticalCommand command = TacticalCommand.createReturn(targetUserId);
-        String netId = activeNetworkId.getValue() != null ? activeNetworkId.getValue() : "mesh-a";
-        repository.insertCommand(new CommandEntity(
-                UUID.randomUUID().toString(), netId, activeUserId, targetUserId,
-                LMashPayload.CMD_RETURN, System.currentTimeMillis(), System.currentTimeMillis()));
 
-        boolean sent = false;
-        if (directTransport.isConnected()) {
-            sent |= directTransport.sendCommandDirect(command, activeUserId);
+        boolean accepted = commandDispatcher.dispatch(command, targetUserId, LMashPayload.CMD_RETURN, isMockMode(),
+                () -> mockGenerator.returnUnitToBase(targetUserId)).accepted;
+        if (accepted) {
+            waypointManager.removeWaypointOfUnit(targetUserId);
         }
-        if (mqttTransport.isConnected()) {
-            sent |= mqttTransport.publishCommand(command, activeUserId);
-        }
-        return sent;
+        return accepted;
     }
 
     public LiveData<List<CommandEntity>> getCommandsForActiveNetwork() {
@@ -573,6 +710,80 @@ public class TelemetryViewModel extends AndroidViewModel {
 
     public LiveData<DeviceConfigEntity> getDeviceConfig(long deviceSerial) {
         return repository.getDeviceConfig(deviceSerial);
+    }
+
+    // ---- Устройства сети: список, регистрация, переназначение ----
+
+    public interface DeviceResultCallback {
+        void onResult(DeviceOpResult result);
+    }
+
+    private LiveData<List<DeviceEntity>> devices;
+
+    /**
+     * Единственное место решения «можно ли управлять устройствами». Сейчас всегда да;
+     * в волне 2 здесь появится проверка роли COMMANDER, экраны уже спрашивают именно этот метод.
+     */
+    public boolean canManageDevices() {
+        return true;
+    }
+
+    /** Устройства активной сети; при смене сети список переключается сам. */
+    public LiveData<List<DeviceEntity>> getDevices() {
+        if (devices == null) {
+            devices = Transformations.switchMap(activeNetworkId, netId -> {
+                LiveData<List<DeviceEntity>> source = repository.getDevicesForNetwork(netId != null ? netId : "mesh-a");
+                return source != null ? source : new MutableLiveData<List<DeviceEntity>>(new ArrayList<>());
+            });
+        }
+        return devices;
+    }
+
+    /** Закрепляет серийный номер за бойцом (subjectId = id узла иерархии) в активной сети. */
+    public void registerDevice(long serial, String subjectId, DeviceResultCallback callback) {
+        String netId = activeNetworkId.getValue() != null ? activeNetworkId.getValue() : "mesh-a";
+        DeviceEntity device = new DeviceEntity(UUID.randomUUID().toString(), netId, serial, subjectId, 0L);
+        repository.registerDevice(device, result -> onDeviceOpDone(netId, result, callback));
+    }
+
+    /** Явно переназначает уже зарегистрированное устройство другому бойцу активной сети. */
+    public void reassignDevice(long serial, String newSubjectId, DeviceResultCallback callback) {
+        String netId = activeNetworkId.getValue() != null ? activeNetworkId.getValue() : "mesh-a";
+        repository.reassignDevice(netId, serial, newSubjectId, result -> onDeviceOpDone(netId, result, callback));
+    }
+
+    private void onDeviceOpDone(String netId, DeviceOpResult result, DeviceResultCallback callback) {
+        if (result.isOk()) {
+            // Серийный номер бойца кэшируется: после смены привязки кэш устарел (чистим на потоке репозитория).
+            userSerialCache.clear();
+            prewarmUserSerialCache(netId);
+        }
+        if (callback != null) {
+            new Handler(Looper.getMainLooper()).post(() -> callback.onResult(result));
+        }
+    }
+
+    /** Бойцы активной иерархии, которых можно закрепить за устройством. */
+    public List<HierarchyNode> getSoldierNodes() {
+        // Менеджер синхронизируется на себе; список обходим под тем же замком, пока загрузка не меняет дерево.
+        synchronized (hierarchyManager) {
+            return DeviceUiText.soldiers(hierarchyManager.getRootNodes());
+        }
+    }
+
+    /** Подпись бойца по subjectId устройства; для удалённого из иерархии бойца видно сырой идентификатор. */
+    public String getSubjectLabel(String subjectId) {
+        if (subjectId != null) {
+            try {
+                HierarchyNode node = hierarchyManager.findNodeById(Long.parseLong(subjectId));
+                if (node != null) {
+                    return DeviceUiText.subjectLabel(node);
+                }
+            } catch (NumberFormatException ignored) {
+                // идентификатор не числовой: показываем как есть
+            }
+        }
+        return DeviceUiText.unknownSubjectLabel(subjectId);
     }
 
     /**

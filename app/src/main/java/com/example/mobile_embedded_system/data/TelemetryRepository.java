@@ -103,10 +103,26 @@ public class TelemetryRepository {
         if (executorService != null && !executorService.isShutdown()) {
             executorService.execute(() -> {
                 long rowId = telemetryDao.insert(entity);
+                if (rowId != -1L) {
+                    touchDeviceLastSeen(entity);
+                }
                 if (callback != null) {
                     callback.onResult(rowId != -1L);
                 }
             });
+        }
+    }
+
+    /** Кадр принят: обновить «последний сигнал» зарегистрированного устройства (если оно есть). */
+    private void touchDeviceLastSeen(TelemetryEntity entity) {
+        if (deviceDao == null) {
+            return;
+        }
+        try {
+            long seenMs = entity.receivedAtMs > 0 ? entity.receivedAtMs : System.currentTimeMillis();
+            deviceDao.touchLastSeen(entity.networkId, entity.deviceSerial, seenMs);
+        } catch (RuntimeException ignored) {
+            // отметка времени не должна ломать приём кадра
         }
     }
 
@@ -189,59 +205,108 @@ public class TelemetryRepository {
         return commandDao != null ? commandDao.getCommandsForNetworkSync(networkId) : Collections.emptyList();
     }
 
-    public void registerDevice(DeviceEntity device, InsertCallback callback) {
-        if (deviceDao != null && executorService != null && !executorService.isShutdown()) {
-            executorService.execute(() -> {
-                try {
-                    DeviceEntity existing = deviceDao.getDeviceBySerialSync(device.networkId, device.serial);
-                    if (existing != null) {
-                        if (!java.util.Objects.equals(existing.subjectId, device.subjectId)) {
-                            android.util.Log.w("TelemetryRepository", "Silent overwrite attempt blocked for device: " + device.serial);
-                            if (callback != null) callback.onResult(false);
-                        } else {
-                            existing.lastSeenMs = device.lastSeenMs;
-                            deviceDao.update(existing);
-                            if (callback != null) callback.onResult(true);
-                        }
-                    } else {
-                        deviceDao.insertWithAbort(device);
-                        if (callback != null) callback.onResult(true);
-                    }
-                } catch (Exception e) {
-                    if (callback != null) callback.onResult(false);
-                }
-            });
+    public interface DeviceCallback {
+        void onResult(DeviceOpResult result);
+    }
+
+    /**
+     * Регистрация устройства в сети. Правила: серийный номер в пределах uint32; боец существует
+     * в иерархии сети и имеет userId; серийный номер не занят другим бойцом; у бойца нет другого
+     * устройства (одно основное устройство на бойца, чтобы переназначение было единственным
+     * способом сменить привязку). Повторная регистрация на того же бойца допустима и ничего не
+     * меняет (повтор серийного номера в сети: отказ DUPLICATE_SERIAL, ничего не пишется). lastSeenMs двигают только принятые кадры. Колбэк вызывается на потоке исполнителя.
+     */
+    public void registerDevice(DeviceEntity device, DeviceCallback callback) {
+        if (!canRunDeviceOp()) {
+            deliver(callback, DeviceOpResult.of(DeviceOpResult.Status.ERROR));
+            return;
+        }
+        executorService.execute(() -> deliver(callback, doRegister(device)));
+    }
+
+    private DeviceOpResult doRegister(DeviceEntity device) {
+        try {
+            if (!DeviceSerial.isValid(device.serial)) {
+                return DeviceOpResult.of(DeviceOpResult.Status.INVALID_SERIAL);
+            }
+            if (!isKnownSubject(device.networkId, device.subjectId)) {
+                return DeviceOpResult.of(DeviceOpResult.Status.UNKNOWN_SUBJECT);
+            }
+            DeviceEntity existing = deviceDao.getDeviceBySerialSync(device.networkId, device.serial);
+            if (existing != null) {
+                // AC-01.2: повторная регистрация серийного номера в сети всегда отказ, в том числе за того же бойца.
+                return DeviceOpResult.duplicateSerial(existing.subjectId);
+            }
+            DeviceEntity other = deviceDao.getDeviceBySubjectSync(device.networkId, device.subjectId);
+            if (other != null) {
+                return DeviceOpResult.subjectAlreadyHasDevice(other.serial);
+            }
+            deviceDao.insertWithAbort(device);
+            return DeviceOpResult.of(DeviceOpResult.Status.OK);
+        } catch (Exception e) {
+            return DeviceOpResult.of(DeviceOpResult.Status.ERROR);
         }
     }
 
     /**
-     * Явное переназначение устройства новому бойцу (AC-01.3).
+     * Явное переназначение существующего устройства другому бойцу (AC-01.3). Несуществующий
+     * серийный номер НЕ создаётся: результат NOT_FOUND. Строки телеметрии не затрагиваются:
+     * каждая хранит user_id на момент приёма, поэтому старые кадры остаются за прежним бойцом.
      */
-    public void reassignDevice(String networkId, long serial, String newSubjectId, InsertCallback callback) {
-        if (deviceDao != null && executorService != null && !executorService.isShutdown()) {
-            executorService.execute(() -> {
-                try {
-                    DeviceEntity existing = deviceDao.getDeviceBySerialSync(networkId, serial);
-                    if (existing != null) {
-                        existing.subjectId = newSubjectId;
-                        existing.lastSeenMs = System.currentTimeMillis();
-                        deviceDao.update(existing);
-                        if (callback != null) callback.onResult(true);
-                    } else {
-                        DeviceEntity dev = new DeviceEntity(
-                                java.util.UUID.randomUUID().toString(),
-                                networkId,
-                                serial,
-                                newSubjectId,
-                                System.currentTimeMillis()
-                        );
-                        deviceDao.insertWithAbort(dev);
-                        if (callback != null) callback.onResult(true);
-                    }
-                } catch (Exception e) {
-                    if (callback != null) callback.onResult(false);
-                }
-            });
+    public void reassignDevice(String networkId, long serial, String newSubjectId, DeviceCallback callback) {
+        if (!canRunDeviceOp()) {
+            deliver(callback, DeviceOpResult.of(DeviceOpResult.Status.ERROR));
+            return;
+        }
+        executorService.execute(() -> deliver(callback, doReassign(networkId, serial, newSubjectId)));
+    }
+
+    private DeviceOpResult doReassign(String networkId, long serial, String newSubjectId) {
+        try {
+            if (!DeviceSerial.isValid(serial)) {
+                return DeviceOpResult.of(DeviceOpResult.Status.INVALID_SERIAL);
+            }
+            if (!isKnownSubject(networkId, newSubjectId)) {
+                return DeviceOpResult.of(DeviceOpResult.Status.UNKNOWN_SUBJECT);
+            }
+            DeviceEntity existing = deviceDao.getDeviceBySerialSync(networkId, serial);
+            if (existing == null) {
+                return DeviceOpResult.of(DeviceOpResult.Status.NOT_FOUND);
+            }
+            if (java.util.Objects.equals(existing.subjectId, newSubjectId)) {
+                return DeviceOpResult.of(DeviceOpResult.Status.OK);
+            }
+            DeviceEntity other = deviceDao.getDeviceBySubjectSync(networkId, newSubjectId);
+            if (other != null && other.serial != serial) {
+                return DeviceOpResult.subjectAlreadyHasDevice(other.serial);
+            }
+            existing.subjectId = newSubjectId;
+            deviceDao.update(existing);
+            return DeviceOpResult.of(DeviceOpResult.Status.OK);
+        } catch (Exception e) {
+            return DeviceOpResult.of(DeviceOpResult.Status.ERROR);
+        }
+    }
+
+    private boolean canRunDeviceOp() {
+        return deviceDao != null && executorService != null && !executorService.isShutdown();
+    }
+
+    /** Без таблицы бойцов (урезанные конструкторы) проверка пропускается; иначе нужен боец с userId. */
+    private boolean isKnownSubject(String networkId, String subjectId) {
+        if (subjectId == null || subjectId.isEmpty()) {
+            return false;
+        }
+        if (subjectDao == null) {
+            return true;
+        }
+        SubjectEntity subject = subjectDao.getSubjectByIdSync(networkId, subjectId);
+        return subject != null && subject.userId != null && subject.userId > 0;
+    }
+
+    private static void deliver(DeviceCallback callback, DeviceOpResult result) {
+        if (callback != null) {
+            callback.onResult(result);
         }
     }
 

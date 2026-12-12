@@ -25,9 +25,20 @@
 
     <fragment
         android:id="@+id/devicesFragment"
-        android:name="com.example.mobile_embedded_system.ui.DevicesFragment"
+        android:name="com.example.mobile_embedded_system.ui.DevicesListFragment"
         android:label="Устройства"
         tools:layout="@layout/fragment_devices" />
+
+    <fragment
+        android:id="@+id/deviceConfigFragment"
+        android:name="com.example.mobile_embedded_system.ui.DeviceConfigFragment"
+        android:label="Настройка устройства"
+        tools:layout="@layout/fragment_device_config">
+        <argument
+            android:name="serial"
+            android:defaultValue="-1L"
+            app:argType="long" />
+    </fragment>
 
     <fragment
         android:id="@+id/settingsFragment"

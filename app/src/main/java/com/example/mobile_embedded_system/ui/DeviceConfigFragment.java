@@ -80,6 +80,14 @@ public class DeviceConfigFragment extends Fragment {
         viewModel = new ViewModelProvider(requireActivity()).get(TelemetryViewModel.class);
 
         initViews(view);
+        // Серийный номер выбранного в списке устройства задаём ДО подписки на сохранённую конфигурацию:
+        // тогда наблюдатель грузит конфигурацию именно этого устройства, а bindDataToViews заполняет
+        // поле без срабатывания dirtyWatcher (он вешается позже, в setupChangeListeners).
+        Bundle args = getArguments();
+        long argSerial = args != null ? args.getLong(DevicesListFragment.ARG_SERIAL, -1L) : -1L;
+        if (argSerial >= 0L) {
+            currentConfig.setDeviceSerial(argSerial);
+        }
         observePersistedConfig();
         bindDataToViews();
         setupChangeListeners();
@@ -165,16 +173,16 @@ public class DeviceConfigFragment extends Fragment {
                 case MotionEvent.ACTION_DOWN:
                     isHolding = true;
                     btnApplyConfig.setText("УДЕРЖИВАЙТЕ ДЛЯ ЗАПИСИ (1.5с)...");
-                    btnApplyConfig.setBackgroundColor(getResources().getColor(R.color.status_warning));
-                    btnApplyConfig.setTextColor(getResources().getColor(R.color.ink));
+                    btnApplyConfig.setBackgroundColor(ThemeManager.color(requireContext(), R.attr.appStatusWarning));
+                    btnApplyConfig.setTextColor(ThemeManager.color(requireContext(), R.attr.appInk));
                     triggerTactileFeedback(80);
 
                     holdHandler.postDelayed(() -> {
                         if (isHolding) {
                             isHolding = false;
                             btnApplyConfig.setText("ЗАПИСЬ ВЫПОЛНЕНА");
-                            btnApplyConfig.setBackgroundColor(getResources().getColor(R.color.status_ok));
-                            btnApplyConfig.setTextColor(getResources().getColor(R.color.ink));
+                            btnApplyConfig.setBackgroundColor(ThemeManager.color(requireContext(), R.attr.appStatusOk));
+                            btnApplyConfig.setTextColor(ThemeManager.color(requireContext(), R.attr.appInk));
                             triggerTactileFeedback(250);
                             applyAndTransmitConfig();
                             btnApplyConfig.postDelayed(this::resetApplyButtonState, 1500L);
@@ -296,21 +304,21 @@ public class DeviceConfigFragment extends Fragment {
 
         textConfigSyncStatus.setText(String.format(Locale.US, "СТАТУС КОНФИГУРАЦИИ: %s", state.getDescription().toUpperCase(Locale.US)));
 
-        int bgResId;
+        int bgAttr;
         switch (state) {
             case APPLIED:
-                bgResId = R.color.status_ok;
+                bgAttr = R.attr.appStatusOk;
                 break;
             case PENDING:
             case CONFIGURATION_REQUIRED:
-                bgResId = R.color.status_warning;
+                bgAttr = R.attr.appStatusWarning;
                 break;
             case ERROR:
             default:
-                bgResId = R.color.status_critical;
+                bgAttr = R.attr.appStatusCritical;
                 break;
         }
-        bannerConfigStatus.setBackgroundResource(bgResId);
+        bannerConfigStatus.setBackgroundColor(ThemeManager.color(requireContext(), bgAttr));
     }
 
     private void applyAndTransmitConfig() {

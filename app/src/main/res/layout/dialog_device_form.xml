@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingStart="20dp"
+    android:paddingTop="8dp"
+    android:paddingEnd="20dp"
+    android:paddingBottom="8dp">
+
+    <TextView
+        android:id="@+id/textDeviceFormInfo"
+        style="@style/Text.Value"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="12dp"
+        android:textColor="?attr/appInk2"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
+    <EditText
+        android:id="@+id/editDeviceFormSerial"
+        style="@style/Text.Value"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="@string/devices_register_serial_hint"
+        android:importantForAutofill="no"
+        android:inputType="number"
+        android:maxLength="10"
+        android:textColor="?attr/appInk"
+        android:textColorHint="?attr/appInk3"
+        android:textSize="14sp" />
+
+    <TextView
+        style="@style/Text.Label"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:text="@string/devices_form_subject_label"
+        android:textSize="11sp" />
+
+    <Spinner
+        android:id="@+id/spinnerDeviceFormSubject"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="44dp" />
+
+    <TextView
+        android:id="@+id/textDeviceFormError"
+        style="@style/Text.Value"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:textColor="?attr/appStatusCritical"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
+    <com.example.mobile_embedded_system.ui.widget.HoldToConfirmButton
+        android:id="@+id/holdDeviceFormConfirm"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:layout_marginTop="16dp"
+        android:text="@string/devices_reassign_hold"
+        android:textSize="12sp"
+        android:visibility="gone" />
+</LinearLayout>

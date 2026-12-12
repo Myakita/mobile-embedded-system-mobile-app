@@ -1,5 +1,6 @@
 package com.example.mobile_embedded_system.data.local;
 
+import androidx.annotation.NonNull;
 import androidx.room.ColumnInfo;
 import androidx.room.Entity;
 import androidx.room.Index;
@@ -8,11 +9,12 @@ import com.example.mobile_embedded_system.data.model.LMashPayload;
 
 /**
  * Запись телеметрии в локальной БД.
- * Составной первичный ключ (deviceSerial, sequence) гарантирует дедупликацию по ТЗ (§13).
+ * Составной первичный ключ (networkId, deviceSerial, sequence) гарантирует дедупликацию по ТЗ (§13)
+ * внутри сети: один и тот же serial и sequence в разных сетях не вытесняют друг друга.
  */
 @Entity(
         tableName = "telemetry_records",
-        primaryKeys = {"device_serial", "sequence"},
+        primaryKeys = {"network_id", "device_serial", "sequence"},
         indices = {
                 @Index(value = {"user_id", "timestamp"}),
                 @Index(value = {"network_id"})
@@ -20,6 +22,7 @@ import com.example.mobile_embedded_system.data.model.LMashPayload;
 )
 public class TelemetryEntity {
 
+    @NonNull
     @ColumnInfo(name = "network_id")
     public String networkId = "mesh-a";
 
@@ -69,6 +72,15 @@ public class TelemetryEntity {
     public long receivedAtMs;
 
     public TelemetryEntity() {
+    }
+
+    /**
+     * Ключ дедупликации кадра в памяти транспортов. Совпадает по составу с первичным ключом
+     * таблицы (network_id, device_serial, sequence), поэтому «дубликат в памяти» и «дубликат в БД»
+     * означают одно и то же.
+     */
+    public static String dedupKey(String networkId, long deviceSerial, long sequence) {
+        return networkId + "/" + deviceSerial + ":" + sequence;
     }
 
     /**

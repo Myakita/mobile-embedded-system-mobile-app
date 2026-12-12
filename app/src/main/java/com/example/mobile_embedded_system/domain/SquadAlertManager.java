@@ -63,12 +63,26 @@ public class SquadAlertManager {
         return previousStatuses.containsValue(TacticalStatusEvaluator.Status.CRITICAL);
     }
 
+    /**
+     * Забывает состояние одного бойца (он исчез с карты или из сети): его тревога больше не держит баннер.
+     */
+    public void clearUnit(long userId) {
+        previousStatuses.remove(userId);
+    }
+
+    /**
+     * Полный сброс (смена сети, пересоздание экрана): статусы прежней сети не должны влиять на новую.
+     */
+    public void reset() {
+        previousStatuses.clear();
+    }
+
     private String formatCriticalReason(int pulse, double temp) {
         if (pulse > 120) {
-            return "ТАХИКАРДИЯ (" + pulse + " BPM)";
+            return "ТАХИКАРДИЯ (" + pulse + " уд/мин)";
         }
         if (pulse < 45) {
-            return "БРАДИКАРДИЯ / ШОК (" + pulse + " BPM)";
+            return "БРАДИКАРДИЯ / ШОК (" + pulse + " уд/мин)";
         }
         if (temp > 38.5) {
             return "ГИПЕРТЕРМИЯ (" + String.format(java.util.Locale.US, "%.1f", temp) + " °C)";

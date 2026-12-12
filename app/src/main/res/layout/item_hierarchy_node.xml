@@ -83,7 +83,7 @@
             android:gravity="center"
             android:paddingStart="8dp"
             android:paddingEnd="8dp"
-            android:text="3/3 • OK"
+            android:text="@string/hierarchy_summary_sample"
             android:textColor="?attr/appStatusOk"
             android:textSize="11sp"
             android:textStyle="bold" />

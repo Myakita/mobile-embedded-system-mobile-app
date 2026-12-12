@@ -7,8 +7,22 @@ public final class TacticalNavigationCalculator {
 
     private static final double EARTH_RADIUS_METERS = 6371000.0;
 
+    /**
+     * Единый порог «цель достигнута», метры. Им пользуются и имитатор (MockSquadSimulator),
+     * и интерфейс карты (MapFragment, TacticalWaypointManager): раньше генератор считал 8 м,
+     * а экран 10 м, и между ними боец стоял у цели, которая не снималась.
+     */
+    public static final double TARGET_REACHED_THRESHOLD_METERS = 10.0;
+
     private TacticalNavigationCalculator() {
         // Утилитный класс
+    }
+
+    /**
+     * Достигнута ли цель при данном расстоянии до неё (граница включена).
+     */
+    public static boolean hasReachedTarget(double distanceMeters) {
+        return distanceMeters <= TARGET_REACHED_THRESHOLD_METERS;
     }
 
     /**

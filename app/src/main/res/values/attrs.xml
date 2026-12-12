@@ -2,10 +2,18 @@
 <resources>
     <attr name="appBg" format="color" />
     <attr name="appSurface" format="color" />
+    <attr name="appSurfaceSunk" format="color" />
     <attr name="appInk" format="color" />
     <attr name="appInk2" format="color" />
+    <attr name="appInk3" format="color" />
     <attr name="appHairline" format="color" />
+    <attr name="appHairlineStrong" format="color" />
+    <attr name="appAccent" format="color" />
+    <attr name="appAccentInk" format="color" />
     <attr name="appStatusOk" format="color" />
     <attr name="appStatusWarning" format="color" />
     <attr name="appStatusCritical" format="color" />
+    <attr name="appStatusOffline" format="color" />
+    <attr name="appEmergencyBg" format="color" />
+    <attr name="appEmergencyText" format="color" />
 </resources>

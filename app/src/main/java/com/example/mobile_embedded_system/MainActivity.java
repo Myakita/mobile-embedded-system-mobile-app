@@ -11,6 +11,7 @@ import androidx.navigation.NavController;
 import androidx.navigation.fragment.NavHostFragment;
 import androidx.navigation.ui.NavigationUI;
 
+import com.example.mobile_embedded_system.ui.ThemeManager;
 import com.google.android.material.bottomnavigation.BottomNavigationView;
 
 import org.maplibre.android.MapLibre;
@@ -19,12 +20,16 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Стиль темы ставится до super.onCreate: все макеты и фрагменты создаются уже в цветах
+        // выбранной темы (ДЕНЬ / ПРИБОР / МАСКИРОВКА). Night-режим уже выставил UnitMonitorApp.
+        ThemeManager.applyBeforeCreate(this);
         super.onCreate(savedInstanceState);
         MapLibre.getInstance(this);
 
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
 
         setContentView(R.layout.activity_main);
+        ThemeManager.applySystemBars(this);
 
         View rootView = findViewById(R.id.main_root);
         if (rootView != null) {

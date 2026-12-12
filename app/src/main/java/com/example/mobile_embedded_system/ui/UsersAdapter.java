@@ -16,7 +16,6 @@ import com.example.mobile_embedded_system.domain.TacticalStatusEvaluator;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 public class UsersAdapter extends RecyclerView.Adapter<UsersAdapter.UserViewHolder> {
 
@@ -90,7 +89,7 @@ public class UsersAdapter extends RecyclerView.Adapter<UsersAdapter.UserViewHold
 
         public void bind(UserItem item, OnUserClickListener listener) {
             textUserCallsign.setText(item.callsign);
-            textUserSubInfo.setText(String.format(Locale.US, "ID: %d  |  S/N: %d", item.userId, item.serial));
+            textUserSubInfo.setText(UiText.formatUserSubInfo(item.userId, item.serial));
 
             Context context = itemView.getContext();
             long nowMs = System.currentTimeMillis();
@@ -101,18 +100,11 @@ public class UsersAdapter extends RecyclerView.Adapter<UsersAdapter.UserViewHold
                         com.example.mobile_embedded_system.domain.PositionStatusEvaluator.evaluate(item.telemetry, nowSec);
                 long ageSec = com.example.mobile_embedded_system.domain.PositionStatusEvaluator.calculateAgeSeconds(item.telemetry, nowSec);
 
-                textUserVitals.setText(String.format(Locale.US, "%d BPM  •  %.1f °C",
+                textUserVitals.setText(UiText.formatVitals(
                         item.telemetry.pulseBpm, item.telemetry.temperatureCelsius));
 
                 String pressureStr = item.telemetry.pressureSys + "/" + item.telemetry.pressureDia;
-                String ageText;
-                if (posState == com.example.mobile_embedded_system.domain.PositionStatusEvaluator.PositionState.STALE) {
-                    ageText = String.format(Locale.US, "%s  |  (%d с) STALE", pressureStr, ageSec);
-                } else if (posState == com.example.mobile_embedded_system.domain.PositionStatusEvaluator.PositionState.UNKNOWN) {
-                    ageText = String.format(Locale.US, "%s  |  UNKNOWN", pressureStr);
-                } else {
-                    ageText = String.format(Locale.US, "%s  |  %d с назад", pressureStr, ageSec);
-                }
+                String ageText = UiText.formatAgeAndPressure(pressureStr, posState, ageSec);
                 textUserAgeAndPressure.setText(ageText);
 
                 TacticalStatusEvaluator.Status status = TacticalStatusEvaluator.evaluate(
@@ -134,7 +126,7 @@ public class UsersAdapter extends RecyclerView.Adapter<UsersAdapter.UserViewHold
                 viewUserStatusIndicator.setBackgroundColor(resolveColor(context, statusColorAttr));
             } else {
                 textUserVitals.setText("НЕТ ДАННЫХ");
-                textUserAgeAndPressure.setText("-- / --  |  UNKNOWN");
+                textUserAgeAndPressure.setText(UiText.NO_DATA_AGE_TEXT);
                 viewUserStatusIndicator.setBackgroundColor(resolveColor(context, R.attr.appInk2));
             }
 

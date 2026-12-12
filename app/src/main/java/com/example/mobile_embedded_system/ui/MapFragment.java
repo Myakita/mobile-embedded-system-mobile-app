@@ -9,10 +9,10 @@ import androidx.navigation.fragment.NavHostFragment;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
-import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.PointF;
 import android.graphics.Path;
 import android.os.Build;
 import android.os.Bundle;
@@ -28,9 +28,6 @@ import android.widget.LinearLayout;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.appcompat.app.AppCompatDelegate;
-import androidx.core.view.WindowCompat;
-import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.lifecycle.Observer;
 
@@ -49,6 +46,7 @@ import com.example.mobile_embedded_system.domain.TacticalCentroidCalculator;
 import com.example.mobile_embedded_system.domain.TacticalNavigationCalculator;
 import com.example.mobile_embedded_system.domain.TacticalRangeRingGenerator;
 import com.example.mobile_embedded_system.domain.TacticalStatusEvaluator;
+import com.example.mobile_embedded_system.domain.TacticalViewPolicy;
 import com.example.mobile_embedded_system.domain.TacticalWaypointManager;
 import com.example.mobile_embedded_system.domain.Waypoint;
 import com.example.mobile_embedded_system.transport.StandBrokerConfig;
@@ -95,12 +93,9 @@ import java.util.Map;
  */
 public class MapFragment extends Fragment implements OnMapReadyCallback {
 
-    private static final String PREFS_NAME = "unit_monitor_prefs";
-    private static final String KEY_THEME = "selected_theme";
-
-    private static final int THEME_INSTRUMENT = 0;
-    private static final int THEME_DAY = 1;
-    private static final int THEME_BLACKOUT = 2;
+    private static final int THEME_INSTRUMENT = ThemeManager.THEME_INSTRUMENT;
+    private static final int THEME_DAY = ThemeManager.THEME_DAY;
+    private static final int THEME_BLACKOUT = ThemeManager.THEME_BLACKOUT;
 
     private static final double[] RANGE_RING_RADII = {100.0, 250.0, 500.0};
 
@@ -121,7 +116,10 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
     private long activeUserId = 1001L;
     private Long currentAlertUserId = null;
     private static final String TAG = "MapFragment";
-    private boolean isMqttMode = false;
+    // Подписки на LiveData бойцов текущей сети; снимаются точечно, не removeObservers(owner),
+    // чтобы не отписать заодно наблюдателей состояния связи.
+    private final List<Runnable> observerCleanups = new ArrayList<>();
+    private String renderedNetworkId = null;
     private StandBrokerConfig standBroker = null;
     private boolean isTrackUp = false;
 
@@ -174,27 +172,14 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
 
     @Override
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
-        SharedPreferences prefs = requireActivity().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        currentThemeMode = prefs.getInt(KEY_THEME, THEME_INSTRUMENT);
-
-        if (currentThemeMode == THEME_BLACKOUT) {
-            requireActivity().setTheme(R.style.Theme_UnitMonitor_Blackout);
-        } else if (currentThemeMode == THEME_DAY) {
-            AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO);
-            requireActivity().setTheme(R.style.Theme_UnitMonitor);
-        } else {
-            AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES);
-            requireActivity().setTheme(R.style.Theme_UnitMonitor);
-        }
+        // Тема уже применена в MainActivity.onCreate (ThemeManager.applyBeforeCreate).
+        currentThemeMode = ThemeManager.current(requireContext());
 
         super.onViewCreated(view, savedInstanceState);
         
 
-        WindowInsetsControllerCompat insetsController = WindowCompat.getInsetsController(requireActivity().getWindow(), requireActivity().getWindow().getDecorView());
-        insetsController.setAppearanceLightStatusBars(currentThemeMode == THEME_DAY);
-
         alertManager = new SquadAlertManager();
-        viewModel = new ViewModelProvider(this).get(TelemetryViewModel.class);
+        viewModel = new ViewModelProvider(requireActivity()).get(TelemetryViewModel.class);
         waypointManager = viewModel.getWaypointManager();
 
         activeUserId = viewModel.getActiveUserId();
@@ -218,7 +203,7 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
                     textLinkStatus.setTextColor(resolveThemeColor(R.attr.appStatusOk));
                     break;
                 case DIRECT_WIFI:
-                    textLinkStatus.setText("СВЯЗЬ: DIRECT WI-FI");
+                    textLinkStatus.setText("СВЯЗЬ: ПРЯМОЕ WI-FI");
                     textLinkStatus.setTextColor(resolveThemeColor(R.attr.appStatusOk));
                     break;
                 case DISCONNECTED:
@@ -233,10 +218,18 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
         });
 
         viewModel.getActiveNetworkId().observe(getViewLifecycleOwner(), netId -> {
-            setupSquadButtons();
-            updateSquadButtonsUI();
-            if (maplibreMap != null) {
-                observeSquadTelemetry();
+            if (netId != null && !netId.equals(renderedNetworkId)) {
+                // Смена сети (и первый показ): всё нарисованное принадлежит прежней сети.
+                renderedNetworkId = netId;
+                resetNetworkView();
+            }
+            refreshSquad();
+        });
+
+        viewModel.getLoadedHierarchy().observe(getViewLifecycleOwner(), loadedNetworkId -> {
+            // Состав сети грузится из БД асинхронно: кнопки и подписки строим, когда он готов.
+            if (loadedNetworkId != null && loadedNetworkId.equals(viewModel.getActiveNetworkId().getValue())) {
+                refreshSquad();
             }
         });
 
@@ -274,7 +267,7 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
             if (standBroker != null && standBroker.getDirectTelemetryPort() > 0
                     && (requireContext().getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
                 new AlertDialog.Builder(requireContext())
-                        .setItems(new String[]{"Direct Wi-Fi (стенд)", "MQTT (стенд)"}, (dialog, selected) -> {
+                        .setItems(new String[]{"Прямое Wi-Fi (стенд)", "MQTT (стенд)"}, (dialog, selected) -> {
                             if (selected == 0) {
                                 viewModel.startStandDirectTelemetry(standBroker.getDirectTelemetryPort());
                             } else {
@@ -283,18 +276,26 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
                         }).show();
                 return;
             }
-            isMqttMode = !isMqttMode;
-            if (isMqttMode) {
+            // Режим связи хранится во ViewModel и переживает пересоздание экрана. Действие выбирает
+            // чистая функция от режима и реального состояния: после неудачного MQTT нажатие повторяет
+            // MQTT, а не уводит в имитатор.
+            LinkModePolicy.TapAction action = LinkModePolicy.onBadgeTap(
+                    viewModel.getLinkMode().getValue(), viewModel.getConnectionState().getValue());
+            if (action == LinkModePolicy.TapAction.START_MQTT) {
                 startMqtt();
             } else {
                 viewModel.startMockMode();
             }
         });
+        // Из «ОТКЛЮЧЕНО» в имитатор: долгое нажатие на бейдж.
+        textLinkStatus.setOnLongClickListener(v -> {
+            viewModel.startMockMode();
+            return true;
+        });
 
         // Тестовый стенд: если рядом лежит конфигурация брокера, сразу включаем MQTT с ней.
         standBroker = loadStandBroker();
-        if (standBroker != null) {
-            isMqttMode = true;
+        if (standBroker != null && viewModel.claimStandAutostart()) {
             startMqtt();
         }
 
@@ -484,11 +485,7 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
         viewModel.setActiveUserId(activeUserId);
         viewModel.setTrackUp(isTrackUp);
 
-        requireActivity().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putInt(KEY_THEME, mode)
-                .apply();
-        requireActivity().recreate();
+        ThemeManager.select(requireActivity(), mode);
     }
 
     @Override
@@ -497,13 +494,7 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
 
         // A restored MapView may still own annotations from the previous view.
         // Reset the SDK registry before rebuilding our marker and polyline maps.
-        map.removeAnnotations();
-        tacticalMarkers.clear();
-        waypointMarkers.clear();
-        tacticalTracks.clear();
-        rangeRingPolylines.clear();
-        centroidMarker = null;
-        dispersionPolyline = null;
+        resetNetworkView();
 
         map.getUiSettings().setLogoEnabled(false);
         map.getUiSettings().setAttributionEnabled(false);
@@ -524,31 +515,50 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
         });
 
         map.addOnMapLongClickListener(point -> {
+            // Долгое нажатие по метке ориентира предлагает её удалить, а не ставит новую цель.
+            Waypoint tapped = findTappedWaypoint(point);
+            if (tapped != null) {
+                showWaypointDeleteDialog(tapped);
+                return true;
+            }
+
             Waypoint wp = waypointManager.addWaypoint(point.getLatitude(), point.getLongitude());
+
+            // Метку и линию наведения рисуем только если приказ принят.
+            TelemetryViewModel.DispatchResult result = viewModel.dispatchTargetCommand(activeUserId, wp);
+            if (!result.accepted) {
+                waypointManager.removeWaypoint(wp.getId());
+                Toast.makeText(requireContext(), "ПРИКАЗ НЕ ПРИНЯТ: " + result.reason, Toast.LENGTH_LONG).show();
+                return true;
+            }
+
+            // Прежняя цель бойца и её метка снимаются при назначении новой.
             waypointManager.assignTargetToUnit(activeUserId, wp.getId());
-
-            // Отправка приказа в сетевой транспорт и контур наведения
-            boolean sentOverMqtt = viewModel.dispatchTargetCommand(activeUserId, wp);
-
-            renderWaypointMarker(wp, activeUserId);
+            syncWaypointMarkers();
             updateNavigationLine();
             triggerTactileAlert();
 
-            if (sentOverMqtt) {
-                Toast.makeText(requireContext(), "ПРИКАЗ ПЕРЕДАН В ЭФИР -> БОЕЦ [" + activeUserId + "]", Toast.LENGTH_SHORT).show();
-            }
-
+            String text = result.sentOverAir
+                    ? "ПРИКАЗ ПЕРЕДАН В ЭФИР -> БОЕЦ [" + activeUserId + "]"
+                    : "ПРИКАЗ ПРИНЯТ (ИМИТАТОР) -> БОЕЦ [" + activeUserId + "]";
+            Toast.makeText(requireContext(), text, Toast.LENGTH_SHORT).show();
             return true;
         });
 
         int mapBgColor = resolveThemeColor(R.attr.appBg);
+        ThemeManager.RasterTint rasterTint = ThemeManager.rasterTintFor(currentThemeMode);
 
         Style.Builder offlineStyle = new Style.Builder()
                 .withSource(new RasterSource("local-raster",
                         new TileSet("2.2.0", "asset://tiles/{z}/{x}/{y}.png"), 256))
                 .withLayer(new BackgroundLayer("background-layer")
                         .withProperties(PropertyFactory.backgroundColor(mapBgColor)))
-                .withLayer(new RasterLayer("raster-layer", "local-raster"));
+                .withLayer(new RasterLayer("raster-layer", "local-raster")
+                        .withProperties(
+                                PropertyFactory.rasterOpacity(rasterTint.opacity),
+                                PropertyFactory.rasterBrightnessMax(rasterTint.brightnessMax),
+                                PropertyFactory.rasterSaturation(rasterTint.saturation),
+                                PropertyFactory.rasterContrast(rasterTint.contrast)));
 
         map.setStyle(offlineStyle, style -> {
             if (viewModel.hasSavedCamera()) {
@@ -565,10 +575,7 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
                         .build());
             }
 
-            for (Waypoint wp : waypointManager.getWaypoints()) {
-                Long assignedUnit = waypointManager.getUnitAssignedToWaypoint(wp.getId());
-                renderWaypointMarker(wp, assignedUnit != null ? assignedUnit : 0L);
-            }
+            syncWaypointMarkers();
 
             for (TelemetryEntity entity : squadLatestData.values()) {
                 updateUnitMarker(entity);
@@ -581,9 +588,9 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
     private void showTacticalCommandDialog(long userId) {
         String callsign = viewModel.getCallsignForUser(userId);
         String[] commands = {
-            "CHECK_IN — ЗАПРОС КВИТАНЦИИ",
-            "HOLD — УДЕРЖАНИЕ ПОЗИЦИИ",
-            "RETURN — ВОЗВРАТ НА БАЗУ"
+            UiText.commandLabel("CHECK_IN"),
+            UiText.commandLabel("HOLD"),
+            UiText.commandLabel("RETURN")
         };
         new androidx.appcompat.app.AlertDialog.Builder(requireContext())
             .setTitle("ПРИКАЗ -> " + callsign)
@@ -593,23 +600,26 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
                 switch (which) {
                     case 0:
                         sent = viewModel.dispatchCheckInCommand(userId);
-                        cmdName = "CHECK_IN";
+                        cmdName = UiText.commandLabel("CHECK_IN");
                         break;
                     case 1:
                         sent = viewModel.dispatchHoldCommand(userId);
-                        cmdName = "HOLD";
+                        cmdName = UiText.commandLabel("HOLD");
                         break;
                     case 2:
                         sent = viewModel.dispatchReturnCommand(userId);
-                        cmdName = "RETURN";
+                        cmdName = UiText.commandLabel("RETURN");
                         break;
                     default:
                         return;
                 }
                 if (sent) {
-                    Toast.makeText(requireContext(), cmdName + " -> " + callsign, Toast.LENGTH_SHORT).show();
+                    // HOLD и RETURN снимают прежний ориентир бойца (его убирает VM).
+                    syncWaypointMarkers();
+                    updateNavigationLine();
+                    Toast.makeText(requireContext(), "ПРИКАЗ ПРИНЯТ: " + cmdName + " -> " + callsign, Toast.LENGTH_SHORT).show();
                 } else {
-                    Toast.makeText(requireContext(), "ОШИБКА ОТПРАВКИ " + cmdName, Toast.LENGTH_SHORT).show();
+                    Toast.makeText(requireContext(), "ПРИКАЗ НЕ ПРИНЯТ: " + cmdName, Toast.LENGTH_SHORT).show();
                 }
             })
             .setNegativeButton("ОТМЕНА", null)
@@ -630,7 +640,7 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
             );
             if (nav != null) {
                 textRangeBearing.setVisibility(View.VISIBLE);
-                if (nav.distanceMeters <= 10.0) {
+                if (TacticalNavigationCalculator.hasReachedTarget(nav.distanceMeters)) {
                     textRangeBearing.setText(String.format(
                             Locale.US,
                             "БОЕЦ [%d] -> ЦЕЛЬ [%s] ДОСТИГНУТА (ПЕЛЕНГ: %03d°)",
@@ -726,53 +736,251 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
         return bitmap;
     }
 
+    /** Кнопки бойцов и подписки по текущему составу сети (повторный вызов безопасен). */
+    private void refreshSquad() {
+        setupSquadButtons();
+        ensureActiveUnitInSquad();
+        updateSquadButtonsUI();
+        if (maplibreMap != null) {
+            observeSquadTelemetry();
+        }
+    }
+
+    /** Выбранный боец другой сети не должен оставаться выбранным: берём первого из состава. */
+    private void ensureActiveUnitInSquad() {
+        List<Long> unitIds = viewModel.getSquadUserIds();
+        if (!unitIds.isEmpty() && !unitIds.contains(activeUserId)) {
+            activeUserId = unitIds.get(0);
+            viewModel.setActiveUserId(activeUserId);
+        }
+    }
+
     private void observeSquadTelemetry() {
-        long thirtyMinAgoSec = (System.currentTimeMillis() / 1000L) - 1800L;
+        long sinceSec = (System.currentTimeMillis() / 1000L) - TacticalViewPolicy.TRACK_WINDOW_SEC;
         for (long userId : viewModel.getSquadUserIds()) {
-            if (observedSquadUserIds.contains(userId)) {
+            if (!observedSquadUserIds.add(userId)) {
                 continue;
             }
-            observedSquadUserIds.add(userId);
 
-            viewModel.getLatestTelemetry(userId).observe(getViewLifecycleOwner(), entity -> {
-                if (entity == null || maplibreMap == null) {
+            LiveData<TelemetryEntity> latest = viewModel.getLatestTelemetry(userId);
+            Observer<TelemetryEntity> latestObserver = entity -> onLatestTelemetry(userId, entity);
+            latest.observe(getViewLifecycleOwner(), latestObserver);
+            observerCleanups.add(() -> latest.removeObserver(latestObserver));
+
+            LiveData<List<TelemetryEntity>> history = viewModel.getHistory(userId, sinceSec);
+            Observer<List<TelemetryEntity>> historyObserver = items -> {
+                if (maplibreMap == null) {
                     return;
                 }
-                squadLatestData.put(entity.userId, entity);
-                handleSquadAlerts(entity);
-                updateUnitMarker(entity);
-                updateSquadCentroid();
-
-                if (entity.userId == 1001L) {
-                    updateRangeRings(entity.latitude, entity.longitude);
-                }
-
-                if (entity.userId == activeUserId) {
-                    updateDashboard(entity);
-                    updateNavigationLine();
-
-                    if (isTrackUp && maplibreMap != null) {
-                        CameraPosition newPos = new CameraPosition.Builder()
-                                .target(new LatLng(entity.latitude, entity.longitude))
-                                .bearing(entity.headingDegrees)
-                                .zoom(maplibreMap.getCameraPosition().zoom)
-                                .build();
-                        maplibreMap.easeCamera(CameraUpdateFactory.newCameraPosition(newPos), 400);
-                    }
-                } else if (activeUserId != 1001L && entity.userId == 1001L) {
-                    if (waypointManager.getAssignedWaypointForUnit(activeUserId) == null) {
-                        updateNavigationLine();
-                    }
-                }
-            });
-
-            viewModel.getHistory(userId, thirtyMinAgoSec).observe(getViewLifecycleOwner(), history -> {
-                if (history == null || maplibreMap == null || history.isEmpty()) {
-                    return;
-                }
-                updateUnitTrack(userId, history);
-            });
+                updateUnitTrack(userId, items);
+            };
+            history.observe(getViewLifecycleOwner(), historyObserver);
+            observerCleanups.add(() -> history.removeObserver(historyObserver));
         }
+    }
+
+    private void onLatestTelemetry(long userId, TelemetryEntity entity) {
+        long nowMs = System.currentTimeMillis();
+        // null значит «данных нет» (смена сети, пустая БД); слишком старый кадр тоже.
+        if (entity == null || TacticalViewPolicy.isExpired(entity, nowMs)) {
+            removeUnitFromView(userId);
+            return;
+        }
+        if (maplibreMap == null) {
+            return;
+        }
+        squadLatestData.put(entity.userId, entity);
+        checkTargetReached(entity);
+        handleSquadAlerts(entity);
+        updateUnitMarker(entity);
+        updateSquadCentroid();
+
+        if (entity.userId == 1001L) {
+            updateRangeRings(entity.latitude, entity.longitude);
+        }
+
+        if (entity.userId == activeUserId) {
+            updateDashboard(entity);
+            updateNavigationLine();
+
+            if (isTrackUp && maplibreMap != null) {
+                CameraPosition newPos = new CameraPosition.Builder()
+                        .target(new LatLng(entity.latitude, entity.longitude))
+                        .bearing(entity.headingDegrees)
+                        .zoom(maplibreMap.getCameraPosition().zoom)
+                        .build();
+                maplibreMap.easeCamera(CameraUpdateFactory.newCameraPosition(newPos), 400);
+            }
+        } else if (activeUserId != 1001L && entity.userId == 1001L) {
+            if (waypointManager.getAssignedWaypointForUnit(activeUserId) == null) {
+                updateNavigationLine();
+            }
+        }
+    }
+
+    /** Цель достигнута (единый порог): снимаем назначение, цель имитатора и метку. */
+    private void checkTargetReached(TelemetryEntity entity) {
+        Waypoint reached = waypointManager.pollReachedTarget(
+                entity.userId, entity.latitude, entity.longitude, entity.receivedAtMs);
+        if (reached == null) {
+            return;
+        }
+        viewModel.clearUnitTarget(entity.userId);
+        removeWaypointMarker(reached.getId());
+        if (isAdded()) {
+            Toast.makeText(requireContext(),
+                    getCallsignByUserId(entity.userId) + " ДОСТИГ ЦЕЛИ " + reached.getCallsign(),
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** Боец пропал (нет данных или молчит дольше порога): убираем маркер, трек, тревогу и пересчитываем центроид. */
+    private void removeUnitFromView(long userId) {
+        squadLatestData.remove(userId);
+        if (maplibreMap != null) {
+            Marker marker = tacticalMarkers.remove(userId);
+            if (marker != null) {
+                maplibreMap.removeMarker(marker);
+            }
+            Polyline track = tacticalTracks.remove(userId);
+            if (track != null) {
+                maplibreMap.removePolyline(track);
+            }
+            if (userId == 1001L) {
+                for (Polyline ring : rangeRingPolylines) {
+                    maplibreMap.removePolyline(ring);
+                }
+                rangeRingPolylines.clear();
+            }
+            updateSquadCentroid();
+        } else {
+            tacticalMarkers.remove(userId);
+            tacticalTracks.remove(userId);
+        }
+        alertManager.clearUnit(userId);
+        if (!alertManager.hasActiveCriticalAlert() && bannerEmergency != null) {
+            bannerEmergency.setVisibility(View.GONE);
+            currentAlertUserId = null;
+        }
+        if (textRangeBearing != null) {
+            updateNavigationLine();
+        }
+    }
+
+    /**
+     * Сбрасывает всё, что нарисовано и накоплено по прежней сети: аннотации карты, данные бойцов,
+     * метки, треки, кольца, центроид, баннер тревоги и подписки. Вызывается при смене сети,
+     * в onMapReady и в onDestroyView.
+     */
+    private void resetNetworkView() {
+        for (Runnable cleanup : observerCleanups) {
+            cleanup.run();
+        }
+        observerCleanups.clear();
+        observedSquadUserIds.clear();
+
+        if (maplibreMap != null) {
+            maplibreMap.removeAnnotations();
+        }
+        squadLatestData.clear();
+        tacticalMarkers.clear();
+        tacticalTracks.clear();
+        waypointMarkers.clear();
+        rangeRingPolylines.clear();
+        centroidMarker = null;
+        dispersionPolyline = null;
+
+        if (alertManager != null) {
+            alertManager.reset();
+        }
+        currentAlertUserId = null;
+        if (bannerEmergency != null) {
+            bannerEmergency.setVisibility(View.GONE);
+        }
+        if (textRangeBearing != null) {
+            textRangeBearing.setVisibility(View.GONE);
+        }
+        resetDashboard();
+    }
+
+    private void resetDashboard() {
+        if (textCoords == null) return;
+        textCoords.setText("--");
+        textCallsign.setText("--");
+        textPulse.setText("--");
+        textTemperature.setText("--");
+        textPressure.setText("--");
+        updateGnssStatus(null);
+    }
+
+    private void removeWaypointMarker(long waypointId) {
+        Marker marker = waypointMarkers.remove(waypointId);
+        if (marker != null && maplibreMap != null) {
+            maplibreMap.removeMarker(marker);
+        }
+    }
+
+    /** Метки ориентиров всегда соответствуют TacticalWaypointManager: лишние убираем, недостающие рисуем. */
+    private void syncWaypointMarkers() {
+        if (maplibreMap == null) return;
+        java.util.Set<Long> live = new java.util.HashSet<>();
+        for (Waypoint wp : waypointManager.getWaypoints()) {
+            live.add(wp.getId());
+            if (!waypointMarkers.containsKey(wp.getId())) {
+                Long assignedUnit = waypointManager.getUnitAssignedToWaypoint(wp.getId());
+                renderWaypointMarker(wp, assignedUnit != null ? assignedUnit : 0L);
+            }
+        }
+        for (Long id : new ArrayList<>(waypointMarkers.keySet())) {
+            if (!live.contains(id)) {
+                removeWaypointMarker(id);
+            }
+        }
+    }
+
+    /**
+     * Метка ориентира под пальцем: сравниваем экранные расстояния в пикселях (радиус привязан к
+     * иконке 56 px, см. {@link WaypointHitTest}), а не метры, которые на стандартном зуме давали
+     * радиус в сотни метров и мешали поставить вторую цель рядом.
+     */
+    private Waypoint findTappedWaypoint(LatLng tap) {
+        if (maplibreMap == null) return null;
+        List<Waypoint> all = waypointManager.getWaypoints();
+        if (all.isEmpty()) return null;
+        PointF tapPx = maplibreMap.getProjection().toScreenLocation(tap);
+        float[] xs = new float[all.size()];
+        float[] ys = new float[all.size()];
+        for (int i = 0; i < all.size(); i++) {
+            PointF p = maplibreMap.getProjection().toScreenLocation(
+                    new LatLng(all.get(i).getLatitude(), all.get(i).getLongitude()));
+            xs[i] = p.x;
+            ys[i] = p.y;
+        }
+        int hit = WaypointHitTest.nearestHit(tapPx.x, tapPx.y, xs, ys);
+        return hit >= 0 ? all.get(hit) : null;
+    }
+
+    private void showWaypointDeleteDialog(Waypoint wp) {
+        Long unit = waypointManager.getUnitAssignedToWaypoint(wp.getId());
+        String message = unit != null
+                ? "Цель бойца [" + unit + "] будет снята."
+                : "Ориентир не закреплён за бойцом.";
+        new AlertDialog.Builder(requireContext())
+                .setTitle("УДАЛИТЬ ОРИЕНТИР " + wp.getCallsign() + "?")
+                .setMessage(message)
+                .setPositiveButton("УДАЛИТЬ", (dialog, which) -> deleteWaypoint(wp.getId()))
+                .setNegativeButton("ОТМЕНА", null)
+                .show();
+    }
+
+    private void deleteWaypoint(long waypointId) {
+        Long unit = waypointManager.getUnitAssignedToWaypoint(waypointId);
+        waypointManager.removeWaypoint(waypointId);
+        if (unit != null) {
+            viewModel.clearUnitTarget(unit);
+        }
+        syncWaypointMarkers();
+        updateNavigationLine();
     }
 
     private void updateRangeRings(double centerLat, double centerLon) {
@@ -948,7 +1156,7 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
         Icon icon = IconFactory.getInstance(requireContext()).fromBitmap(markerBitmap);
 
         String callsign = getCallsignByUserId(entity.userId);
-        String snippet = "ЧСС: " + entity.pulseBpm + " BPM | " + String.format(Locale.US, "%.1f", entity.temperatureCelsius) + " °C"
+        String snippet = "ЧСС: " + UiText.formatPulse(entity.pulseBpm) + " | " + String.format(Locale.US, "%.1f", entity.temperatureCelsius) + " °C"
                 + (isStale ? " [" + posState.getLabel() + "]" : "");
 
         Marker marker = tacticalMarkers.get(entity.userId);
@@ -968,21 +1176,23 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
     }
 
     private void updateUnitTrack(long userId, List<TelemetryEntity> history) {
-        if (history == null || maplibreMap == null) return;
+        if (maplibreMap == null) return;
 
-        List<LatLng> points = new ArrayList<>(history.size());
-        for (TelemetryEntity item : history) {
-            if (Math.abs(item.latitude) >= 0.0001 || Math.abs(item.longitude) >= 0.0001) {
-                points.add(new LatLng(item.latitude, item.longitude));
-            }
-        }
-
-        if (points.isEmpty()) {
+        // Скользящее окно считается от «сейчас» на каждом обновлении: запрос в БД привязан ко времени
+        // подписки и сам по себе окно не сдвигает. Трек молчащего бойца не рисуем.
+        long nowMs = System.currentTimeMillis();
+        List<TelemetryEntity> window = TacticalViewPolicy.trimTrack(history, nowMs);
+        if (window.isEmpty() || TacticalViewPolicy.isExpired(window.get(window.size() - 1), nowMs)) {
             Polyline existing = tacticalTracks.remove(userId);
             if (existing != null) {
                 maplibreMap.removePolyline(existing);
             }
             return;
+        }
+
+        List<LatLng> points = new ArrayList<>(window.size());
+        for (TelemetryEntity item : window) {
+            points.add(new LatLng(item.latitude, item.longitude));
         }
 
         int trackColor = resolveThemeColor(R.attr.appHairline);
@@ -1002,7 +1212,7 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
     private void updateDashboard(TelemetryEntity entity) {
         textCoords.setText(String.format(Locale.US, "%.5f° N  %.5f° E", entity.latitude, entity.longitude));
         textCallsign.setText(getCallsignByUserId(entity.userId));
-        textPulse.setText(String.format(Locale.US, "%d BPM", entity.pulseBpm));
+        textPulse.setText(UiText.formatPulse(entity.pulseBpm));
         textTemperature.setText(String.format(Locale.US, "%.1f °C", entity.temperatureCelsius));
         textPressure.setText(String.format(Locale.US, "%d/%d", entity.pressureSys, entity.pressureDia));
         updateGnssStatus(entity);
@@ -1089,11 +1299,7 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
     }
 
     private int resolveThemeColor(int attrResId) {
-        TypedValue typedValue = new TypedValue();
-        if (requireContext().getTheme().resolveAttribute(attrResId, typedValue, true)) {
-            return typedValue.data;
-        }
-        return 0xFF000000;
+        return ThemeManager.color(requireContext(), attrResId);
     }
 
     @Override
@@ -1151,16 +1357,10 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
     public void onDestroyView() {
         stalenessActive = false;
         stalenessHandler.removeCallbacks(stalenessRunnable);
-        if (maplibreMap != null) {
-            maplibreMap.removeAnnotations();
-            maplibreMap = null;
-        }
+        resetNetworkView();
+        maplibreMap = null;
+        renderedNetworkId = null;
         super.onDestroyView();
-        tacticalMarkers.clear();
-        waypointMarkers.clear();
-        tacticalTracks.clear();
-        rangeRingPolylines.clear();
-        observedSquadUserIds.clear();
         if (mapView != null) {
             mapView.onDestroy();
             mapView = null;
@@ -1278,6 +1478,20 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
 
     private void checkPositionStaleness() {
         if (maplibreMap == null) return;
+
+        // Боец, молчащий дольше порога, пропадает с карты, из squadLatestData и центроида.
+        long nowMs = System.currentTimeMillis();
+        List<Long> expired = new ArrayList<>();
+        for (TelemetryEntity entity : squadLatestData.values()) {
+            if (TacticalViewPolicy.isExpired(entity, nowMs)) {
+                expired.add(entity.userId);
+            }
+        }
+        for (Long userId : expired) {
+            removeUnitFromView(userId);
+        }
+
+        syncWaypointMarkers();
         for (TelemetryEntity entity : squadLatestData.values()) {
             updateUnitMarker(entity);
         }

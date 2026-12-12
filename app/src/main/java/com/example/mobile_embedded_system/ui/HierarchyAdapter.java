@@ -137,7 +137,7 @@ public class HierarchyAdapter extends RecyclerView.Adapter<HierarchyAdapter.Hier
 
             // Топик MQTT
             String topic = hierarchyManager.generateMqttTelemetryTopic(node, networkRoot);
-            textNodeTopicPreview.setText("TOPIC: " + topic);
+            textNodeTopicPreview.setText(context.getString(R.string.hierarchy_topic_prefix, topic));
 
             // Сводка по узлу
             UnitHierarchyManager.NodeSummary summary = hierarchyManager.evaluateNodeSummary(node, squadData);
@@ -145,7 +145,7 @@ public class HierarchyAdapter extends RecyclerView.Adapter<HierarchyAdapter.Hier
                 textNodeSummaryBadge.setVisibility(View.GONE);
             } else {
                 textNodeSummaryBadge.setVisibility(View.VISIBLE);
-                textNodeSummaryBadge.setText(summary.onlineUnits + "/" + summary.totalUnits + " • " + summary.worstStatus.name());
+                textNodeSummaryBadge.setText(UiText.formatNodeSummary(summary.onlineUnits, summary.totalUnits, summary.worstStatus));
 
                 int statusColorAttr = R.attr.appStatusOk;
                 if (summary.worstStatus == TacticalStatusEvaluator.Status.CRITICAL) {

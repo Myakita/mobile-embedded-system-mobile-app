@@ -1,3 +1,54 @@
 <resources>
     <string name="app_name">mobile-embedded-system</string>
+
+    <string name="users_filter_stale">⌀ УСТАРЕЛО</string>
+    <string name="users_filter_ok">○ НОРМА</string>
+    <string name="users_search_hint">ПОИСК: ПОЗЫВНОЙ, ИД ИЛИ СЕРИЙНЫЙ №</string>
+    <string name="user_row_sub_info_sample">ИД: 1001  |  СЕРИЙНЫЙ №: 99881100</string>
+    <string name="user_row_vitals_sample">72 уд/мин  •  36.6 °C</string>
+    <string name="hierarchy_summary_sample">3/3 • НОРМА</string>
+    <string name="diag_stat_telemetry">ТЕЛЕМЕТРИЯ</string>
+    <string name="diag_stat_command">КОМАНДЫ</string>
+    <string name="diag_stat_duplicates">ДУБЛИ (ОТБРОШЕНО)</string>
+    <string name="diag_stat_crypto_errors">ОШИБКИ ШИФРОВАНИЯ</string>
+    <string name="diag_device_serial_empty">СЕРИЙНЫЙ № УСТРОЙСТВА: --</string>
+    <string name="diag_last_sequence_empty">ПОСЛЕДНИЙ НОМЕР ПАКЕТА: --</string>
+    <string name="diag_last_timestamp_empty">ПОСЛЕДНЯЯ МЕТКА ВРЕМЕНИ: --</string>
+    <string name="diag_last_seen_empty">ПОСЛЕДНИЙ СИГНАЛ: --</string>
+    <string name="map_alert_focus">ФОКУС [КАСАНИЕ]</string>
+    <string name="map_pulse_empty">-- уд/мин</string>
+    <string name="config_sensor_pulse">Пульс (уд/мин)</string>
+    <string name="config_hint_serial">Серийный № (99881100)</string>
+    <string name="config_hint_user_id">ИД бойца (1001)</string>
+    <string name="config_hint_network_root">Корень сети (mesh-a)</string>
+    <string name="config_hint_path">Путь (7F10/21A0)</string>
+    <string name="config_hint_broker_url">Адрес брокера</string>
+
+    <!-- Форматы для Java-кода (UiText/адаптеры/фрагменты) -->
+    <string name="hierarchy_topic_prefix">ТОПИК: %1$s</string>
+    <string name="diag_device_serial">СЕРИЙНЫЙ № УСТРОЙСТВА: %1$d</string>
+    <string name="diag_last_sequence">ПОСЛЕДНИЙ НОМЕР ПАКЕТА: %1$d</string>
+    <string name="diag_last_timestamp">ПОСЛЕДНЯЯ МЕТКА ВРЕМЕНИ: %1$s (сек: %2$d)</string>
+    <string name="diag_last_seen">ПОСЛЕДНИЙ СИГНАЛ: %1$s</string>
+
+    <!-- Экран «Устройства»: список, регистрация, переназначение -->
+    <string name="devices_title">── УСТРОЙСТВА СЕТИ ──</string>
+    <string name="devices_count_format">%1$d УСТР.</string>
+    <string name="devices_register">ЗАРЕГИСТРИРОВАТЬ</string>
+    <string name="devices_sensor_config">НАСТРОЙКА ДАТЧИКОВ</string>
+    <string name="devices_empty">В этой сети нет зарегистрированных устройств. Нажмите «Зарегистрировать» и закрепите серийный номер за бойцом.</string>
+    <string name="devices_hint_long_press">Долгое нажатие на устройстве: переназначить другому бойцу</string>
+    <string name="devices_row_configure">НАСТРОЙКА</string>
+    <string name="devices_row_serial_format">№ %1$d</string>
+    <string name="devices_row_subject_format">Закреплено: %1$s</string>
+    <string name="devices_row_last_seen_format">ПОСЛЕДНИЙ СИГНАЛ: %1$s</string>
+    <string name="devices_dialog_cancel">ОТМЕНА</string>
+    <string name="devices_register_title">РЕГИСТРАЦИЯ УСТРОЙСТВА</string>
+    <string name="devices_register_confirm">ЗАРЕГИСТРИРОВАТЬ</string>
+    <string name="devices_register_serial_hint">Серийный № (целое, например 99881100)</string>
+    <string name="devices_form_subject_label">БОЕЦ</string>
+    <string name="devices_form_no_soldiers">Нет бойцов, которых можно закрепить. Добавьте бойцов на экране «Иерархия».</string>
+    <string name="devices_reassign_title_format">ПЕРЕНАЗНАЧИТЬ УСТРОЙСТВО № %1$d</string>
+    <string name="devices_reassign_current_format">Сейчас закреплено за: %1$s. Новые кадры этого устройства пойдут новому бойцу; уже принятая телеметрия остаётся за прежним.</string>
+    <string name="devices_reassign_hold">УДЕРЖИВАЙТЕ ДЛЯ ПЕРЕНАЗНАЧЕНИЯ</string>
 </resources>

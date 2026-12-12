@@ -16,7 +16,7 @@
             android:layout_width="match_parent"
             android:layout_height="32dp"
             android:layout_marginTop="8dp"
-            android:background="@color/status_ok"
+            android:background="?attr/appStatusOk"
             android:gravity="center"
             android:orientation="horizontal"
             android:paddingHorizontal="12dp">
@@ -27,7 +27,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="СТАТУС КОНФИГУРАЦИИ: ПРИМЕНЕНО"
-                android:textColor="@color/surface"
+                android:textColor="?attr/appSurface"
                 android:textSize="12sp" />
         </LinearLayout>
 
@@ -59,7 +59,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:hint="Serial (99881100)"
+                    android:hint="@string/config_hint_serial"
                     android:inputType="number"
                     android:textSize="13sp" />
 
@@ -70,7 +70,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginStart="8dp"
                     android:layout_weight="1"
-                    android:hint="User ID (1001)"
+                    android:hint="@string/config_hint_user_id"
                     android:inputType="number"
                     android:textSize="13sp" />
             </LinearLayout>
@@ -106,7 +106,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:checked="true"
-                android:text="Пульс (BPM)" />
+                android:text="@string/config_sensor_pulse" />
 
             <CheckBox
                 android:id="@+id/checkPressure"
@@ -278,7 +278,7 @@
                 style="@style/Text.Value"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:hint="Broker URL"
+                android:hint="@string/config_hint_broker_url"
                 android:text="tcp://broker.hivemq.com:1883"
                 android:textSize="13sp" />
 
@@ -293,7 +293,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:hint="Network Root (mesh-a)"
+                    android:hint="@string/config_hint_network_root"
                     android:text="mesh-a"
                     android:textSize="13sp" />
 
@@ -304,7 +304,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginStart="8dp"
                     android:layout_weight="1"
-                    android:hint="Path (7F10/21A0)"
+                    android:hint="@string/config_hint_path"
                     android:text="7F10/21A0"
                     android:textSize="13sp" />
             </LinearLayout>

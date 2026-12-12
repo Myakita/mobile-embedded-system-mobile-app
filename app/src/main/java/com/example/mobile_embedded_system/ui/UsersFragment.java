@@ -117,9 +117,9 @@ public class UsersFragment extends Fragment {
 
     private void showCommandSelectionDialog(UsersAdapter.UserItem userItem) {
         String[] commands = {
-            "CHECK_IN — ЗАПРОС КВИТАНЦИИ",
-            "HOLD — УДЕРЖАНИЕ ПОЗИЦИИ",
-            "RETURN — ВОЗВРАТ НА БАЗУ"
+            UiText.commandLabel("CHECK_IN"),
+            UiText.commandLabel("HOLD"),
+            UiText.commandLabel("RETURN")
         };
         new androidx.appcompat.app.AlertDialog.Builder(requireContext())
             .setTitle("ПРИКАЗ -> " + userItem.callsign)
@@ -129,23 +129,23 @@ public class UsersFragment extends Fragment {
                 switch (which) {
                     case 0:
                         sent = viewModel.dispatchCheckInCommand(userItem.userId);
-                        cmdName = "CHECK_IN";
+                        cmdName = UiText.commandLabel("CHECK_IN");
                         break;
                     case 1:
                         sent = viewModel.dispatchHoldCommand(userItem.userId);
-                        cmdName = "HOLD";
+                        cmdName = UiText.commandLabel("HOLD");
                         break;
                     case 2:
                         sent = viewModel.dispatchReturnCommand(userItem.userId);
-                        cmdName = "RETURN";
+                        cmdName = UiText.commandLabel("RETURN");
                         break;
                     default:
                         return;
                 }
                 if (sent) {
-                    Toast.makeText(requireContext(), cmdName + " -> " + userItem.callsign, Toast.LENGTH_SHORT).show();
+                    Toast.makeText(requireContext(), "ПРИКАЗ ПРИНЯТ: " + cmdName + " -> " + userItem.callsign, Toast.LENGTH_SHORT).show();
                 } else {
-                    Toast.makeText(requireContext(), "ОШИБКА ОТПРАВКИ " + cmdName, Toast.LENGTH_SHORT).show();
+                    Toast.makeText(requireContext(), "ПРИКАЗ НЕ ПРИНЯТ: " + cmdName, Toast.LENGTH_SHORT).show();
                 }
             })
             .setNegativeButton("ОТМЕНА", null)

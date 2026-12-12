@@ -100,7 +100,7 @@
         android:layout_width="match_parent"
         android:layout_height="32dp"
         android:layout_marginTop="@dimen/space_4"
-        android:background="@color/status_emergency_bg"
+        android:background="?attr/appEmergencyBg"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingHorizontal="@dimen/space_8"
@@ -113,15 +113,15 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="ТРЕВОГА: БОЕЦ [1002] • ТАХИКАРДИЯ"
-            android:textColor="@color/status_emergency_text"
+            android:textColor="?attr/appEmergencyText"
             android:textSize="12sp" />
 
         <TextView
             style="@style/Text.Label"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="ФОКУС [TAP]"
-            android:textColor="@color/status_emergency_text"
+            android:text="@string/map_alert_focus"
+            android:textColor="?attr/appEmergencyText"
             android:textSize="11sp" />
     </LinearLayout>
 
@@ -287,7 +287,7 @@
                     style="@style/Text.Value"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="-- BPM"
+                    android:text="@string/map_pulse_empty"
                     android:textSize="16sp" />
             </LinearLayout>
 

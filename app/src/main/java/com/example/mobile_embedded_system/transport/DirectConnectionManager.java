@@ -231,7 +231,7 @@ public class DirectConnectionManager {
             }
 
             // In-memory дедупликация (AC-07.3, Архитектура v3 §13)
-            String packetKey = networkRoot + "/" + payload.getDeviceSerial() + ":" + payload.getSequence();
+            String packetKey = TelemetryEntity.dedupKey(networkRoot, payload.getDeviceSerial(), payload.getSequence());
             synchronized (dedupCache) {
                 if (dedupCache.contains(packetKey)) {
                     diagnosticsModel.incrementDuplicatesDropped();
@@ -262,7 +262,8 @@ public class DirectConnectionManager {
             repository.insert(entity, inserted -> {
                 if (!inserted) {
                     diagnosticsModel.incrementDuplicatesDropped();
-                    Log.d(TAG, "Отброшен дубликат прямого пакета в БД: " + entity.deviceSerial + ":" + entity.sequence);
+                    Log.d(TAG, "Строка (сеть=" + entity.networkId + ", serial=" + entity.deviceSerial
+                            + ", seq=" + entity.sequence + ") уже есть в БД, повторная вставка проигнорирована");
                 } else {
                     Log.d(TAG, "Прямая телеметрия сохранена от бойца [" + entity.userId + "], seq=" + entity.sequence);
                 }

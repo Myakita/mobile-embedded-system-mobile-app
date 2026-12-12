@@ -6,13 +6,13 @@
     android:viewportHeight="24">
     <!-- Квадратная рамка маркера (ТЗ §6.11: 0dp radius, hairline) -->
     <path
-        android:fillColor="#1D2124"
+        android:fillColor="?attr/appSurface"
         android:pathData="M2,2 h20 v20 h-20 z"
-        android:strokeColor="#454C50"
+        android:strokeColor="?attr/appHairlineStrong"
         android:strokeWidth="1.5" />
 
     <!-- Направляющий треугольник курса/азимута (ТЗ §13) -->
     <path
-        android:fillColor="#6E9A4E"
+        android:fillColor="?attr/appStatusOk"
         android:pathData="M12,5 L18,17 L12,14 L6,17 Z" />
 </vector>

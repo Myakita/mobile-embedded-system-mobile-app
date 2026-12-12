@@ -46,7 +46,7 @@
         android:layout_width="match_parent"
         android:layout_height="40dp"
         android:background="?attr/appSurface"
-        android:hint="ПОИСК: ПОЗЫВНОЙ, ID ИЛИ S/N"
+        android:hint="@string/users_search_hint"
         android:imeOptions="actionSearch"
         android:inputType="text"
         android:paddingStart="12dp"
@@ -91,7 +91,7 @@
             android:layout_weight="1"
             android:background="?attr/appSurface"
             android:gravity="center"
-            android:text="○ OK"
+            android:text="@string/users_filter_ok"
             android:textColor="?attr/appInk"
             android:textSize="10sp" />
 
@@ -117,7 +117,7 @@
             android:layout_weight="1"
             android:background="?attr/appSurface"
             android:gravity="center"
-            android:text="⌀ STALE"
+            android:text="@string/users_filter_stale"
             android:textColor="?attr/appInk"
             android:textSize="10sp" />
     </LinearLayout>

@@ -126,11 +126,7 @@ public class DiagnosticsFragment extends Fragment {
     }
 
     private int resolveThemeColor(int attrResId) {
-        android.util.TypedValue typedValue = new android.util.TypedValue();
-        if (requireContext().getTheme().resolveAttribute(attrResId, typedValue, true)) {
-            return typedValue.data;
-        }
-        return 0xFF000000;
+        return ThemeManager.color(requireContext(), attrResId);
     }
 
     private void applyButtonStyle(TextView btn, boolean isActive, int activeBg, int activeText, int inactiveBg, int inactiveText) {
@@ -155,10 +151,10 @@ public class DiagnosticsFragment extends Fragment {
             if (entity != null) {
                 updateUnitDiagnosticsUI(entity);
             } else {
-                textDiagDeviceSerial.setText("DEVICE SERIAL: --");
-                textDiagLastSeq.setText("LAST SEQUENCE: --");
-                textDiagLastTimestamp.setText("LAST TIMESTAMP: --");
-                textDiagLastSeen.setText("LAST SEEN: --");
+                textDiagDeviceSerial.setText(R.string.diag_device_serial_empty);
+                textDiagLastSeq.setText(R.string.diag_last_sequence_empty);
+                textDiagLastTimestamp.setText(R.string.diag_last_timestamp_empty);
+                textDiagLastSeen.setText(R.string.diag_last_seen_empty);
             }
         });
     }
@@ -167,7 +163,7 @@ public class DiagnosticsFragment extends Fragment {
         PacketDiagnosticsModel model = viewModel.getDiagnosticsModel();
         if (model == null) return;
 
-        textMqttStatusBadge.setText(model.getConnectionState());
+        textMqttStatusBadge.setText(UiText.connectionStateLabel(model.getConnectionState()));
         textDiagBroker.setText(String.format(Locale.US, "БРОКЕР: %s", model.getBrokerUrl()));
         textDiagLastReconnect.setText(String.format(Locale.US, "ПОСЛ. ПЕРЕПОДКЛЮЧЕНИЕ: %s",
                 timeFormat.format(new Date(model.getLastReconnectTimestampMs()))));
@@ -182,11 +178,11 @@ public class DiagnosticsFragment extends Fragment {
     }
 
     private void updateUnitDiagnosticsUI(TelemetryEntity entity) {
-        textDiagDeviceSerial.setText(String.format(Locale.US, "DEVICE SERIAL: %d", entity.deviceSerial));
-        textDiagLastSeq.setText(String.format(Locale.US, "LAST SEQUENCE: %d", entity.sequence));
-        textDiagLastTimestamp.setText(String.format(Locale.US, "LAST TIMESTAMP: %s (sec: %d)",
+        textDiagDeviceSerial.setText(getString(R.string.diag_device_serial, entity.deviceSerial));
+        textDiagLastSeq.setText(getString(R.string.diag_last_sequence, entity.sequence));
+        textDiagLastTimestamp.setText(getString(R.string.diag_last_timestamp,
                 timeFormat.format(new Date(entity.timestamp * 1000L)), entity.timestamp));
-        textDiagLastSeen.setText(String.format(Locale.US, "LAST SEEN: %s",
+        textDiagLastSeen.setText(getString(R.string.diag_last_seen,
                 timeFormat.format(new Date(entity.receivedAtMs))));
     }
 }

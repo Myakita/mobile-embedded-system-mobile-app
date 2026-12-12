@@ -254,7 +254,7 @@ public class MqttTransportManager {
             }
 
             // In-Memory LRU дедупликация (Архитектура v3 §13)
-            String packetKey = networkId + "/" + payload.getDeviceSerial() + ":" + payload.getSequence();
+            String packetKey = TelemetryEntity.dedupKey(networkId, payload.getDeviceSerial(), payload.getSequence());
             synchronized (dedupCache) {
                 if (dedupCache.contains(packetKey)) {
                     diagnosticsModel.incrementDuplicatesDropped();
@@ -284,7 +284,8 @@ public class MqttTransportManager {
             repository.insert(entity, inserted -> {
                 if (!inserted) {
                     diagnosticsModel.incrementDuplicatesDropped();
-                    Log.d(TAG, "Отброшен дубликат пакета в БД [" + entity.deviceSerial + "], seq=" + entity.sequence);
+                    Log.d(TAG, "Строка (сеть=" + entity.networkId + ", serial=" + entity.deviceSerial
+                            + ", seq=" + entity.sequence + ") уже есть в БД, повторная вставка проигнорирована");
                 } else {
                     Log.d(TAG, "Телеметрия сохранена от бойца [" + entity.userId + "], seq=" + entity.sequence);
                 }
