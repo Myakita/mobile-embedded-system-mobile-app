@@ -130,17 +130,20 @@ public class UsersFragment extends Fragment {
                     case 0:
                         cmdName = UiText.commandLabel("CHECK_IN");
                         done = result -> onOrderResult(result, cmdName, userItem.callsign);
-                        viewModel.dispatchCheckInCommand(userItem.userId, done);
+                        final TelemetryViewModel.DispatchCallback cbCheckIn = done;
+                        OrderAuth.confirm(requireContext(), () -> viewModel.dispatchCheckInCommand(userItem.userId, cbCheckIn));
                         break;
                     case 1:
                         cmdName = UiText.commandLabel("HOLD");
                         done = result -> onOrderResult(result, cmdName, userItem.callsign);
-                        viewModel.dispatchHoldCommand(userItem.userId, done);
+                        final TelemetryViewModel.DispatchCallback cbHold = done;
+                        OrderAuth.confirm(requireContext(), () -> viewModel.dispatchHoldCommand(userItem.userId, cbHold));
                         break;
                     case 2:
                         cmdName = UiText.commandLabel("RETURN");
                         done = result -> onOrderResult(result, cmdName, userItem.callsign);
-                        viewModel.dispatchReturnCommand(userItem.userId, done);
+                        final TelemetryViewModel.DispatchCallback cbReturn = done;
+                        OrderAuth.confirm(requireContext(), () -> viewModel.dispatchReturnCommand(userItem.userId, cbReturn));
                         break;
                     default:
                         return;

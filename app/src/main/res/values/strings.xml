@@ -62,6 +62,8 @@
     <string name="gate_no_screen_lock">На телефоне не включена блокировка экрана. Включите PIN, пароль или отпечаток в настройках телефона: без неё приложение не открывается.</string>
     <string name="gate_storage_failed">Защищённое хранилище недоступно (ключ потерян или повреждён). Данные приложения придётся стереть и подключиться заново.</string>
     <string name="gate_wipe">СТЕРЕТЬ ДАННЫЕ</string>
+    <string name="order_auth_denied">Приказ не отправлен: владелец устройства не подтверждён.</string>
+    <string name="order_auth_blocked">Приказ не отправлен: на телефоне не включена блокировка экрана.</string>
     <string name="gate_wiping">Стираю данные…</string>
     <string name="biometric_title">Вход в приложение</string>
     <string name="biometric_subtitle">Подтвердите отпечатком, PIN-кодом или паролем телефона</string>

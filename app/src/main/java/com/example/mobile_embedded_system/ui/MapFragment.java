@@ -538,7 +538,7 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
 
             // Метку и линию наведения рисуем только если приказ принят; итог приходит с потока отправки.
             final long targetUserId = activeUserId;
-            viewModel.dispatchTargetCommand(targetUserId, wp, result -> {
+            OrderAuth.confirm(requireContext(), () -> viewModel.dispatchTargetCommand(targetUserId, wp, result -> {
                 if (!isAdded()) {
                     waypointManager.removeWaypoint(wp.getId());
                     return;
@@ -559,7 +559,7 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
                         ? "ПРИКАЗ ОТПРАВЛЕН -> БОЕЦ [" + targetUserId + "]"
                         : "ПРИКАЗ ПРИНЯТ (ИМИТАТОР) -> БОЕЦ [" + targetUserId + "]";
                 Toast.makeText(requireContext(), text, Toast.LENGTH_SHORT).show();
-            });
+            }), () -> waypointManager.removeWaypoint(wp.getId()));
             return true;
         });
 
@@ -619,17 +619,20 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
                     case 0:
                         cmdName = UiText.commandLabel("CHECK_IN");
                         done = result -> onOrderResult(result, cmdName, callsign);
-                        viewModel.dispatchCheckInCommand(userId, done);
+                        final TelemetryViewModel.DispatchCallback cbCheckIn = done;
+                        OrderAuth.confirm(requireContext(), () -> viewModel.dispatchCheckInCommand(userId, cbCheckIn));
                         break;
                     case 1:
                         cmdName = UiText.commandLabel("HOLD");
                         done = result -> onOrderResult(result, cmdName, callsign);
-                        viewModel.dispatchHoldCommand(userId, done);
+                        final TelemetryViewModel.DispatchCallback cbHold = done;
+                        OrderAuth.confirm(requireContext(), () -> viewModel.dispatchHoldCommand(userId, cbHold));
                         break;
                     case 2:
                         cmdName = UiText.commandLabel("RETURN");
                         done = result -> onOrderResult(result, cmdName, callsign);
-                        viewModel.dispatchReturnCommand(userId, done);
+                        final TelemetryViewModel.DispatchCallback cbReturn = done;
+                        OrderAuth.confirm(requireContext(), () -> viewModel.dispatchReturnCommand(userId, cbReturn));
                         break;
                     default:
                         return;
