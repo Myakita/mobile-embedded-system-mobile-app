@@ -1,10 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
-        <activity android:name=".transport.TemperatureBenchActivity" android:label="Стенд термометра" android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN"/>
-                <category android:name="android.intent.category.LAUNCHER"/>
-            </intent-filter>
-        </activity>
+        <!-- No LAUNCHER filter on purpose: with two launcher activities Android Studio's Run (and
+             the launcher icon) picks the bench screen instead of MainActivity. Start it by name:
+             adb shell am start -n com.example.mobile_embedded_system/.transport.TemperatureBenchActivity -->
+        <activity android:name=".transport.TemperatureBenchActivity" android:label="Стенд термометра" android:exported="true" />
     </application>
 </manifest>
