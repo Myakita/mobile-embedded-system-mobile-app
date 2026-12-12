@@ -67,6 +67,30 @@
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/btnEnrollPaste"
+            style="@style/Text.Label"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:layout_marginTop="8dp"
+            android:background="?attr/appSurface"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="@string/enroll_paste"
+            android:textColor="?attr/appInk"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            style="@style/Text.Value"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="@string/enroll_paste_hint"
+            android:textColor="?attr/appInk2"
+            android:textSize="11sp" />
+
+        <TextView
             style="@style/Text.Label"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

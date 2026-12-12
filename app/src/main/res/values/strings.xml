@@ -68,7 +68,7 @@
     <string name="biometric_title">Вход в приложение</string>
     <string name="biometric_subtitle">Подтвердите отпечатком, PIN-кодом или паролем телефона</string>
     <string name="enroll_title">ПОДКЛЮЧЕНИЕ К СЕТИ</string>
-    <string name="enroll_hint">Командир выдаёт код подключения (текстом или QR) и отдельно называет секрет из 12 символов. Введите код или считайте QR, секрет введите вручную. Роль и номер бойца придут вместе с кодом.</string>
+    <string name="enroll_hint">Командир выдаёт код подключения (текстом или QR) и отдельно называет секрет из 12 символов. Вставьте код, считайте QR или введите его, секрет введите вручную. Роль и номер бойца придут вместе с кодом.</string>
     <string name="enroll_code_label">КОД ПОДКЛЮЧЕНИЯ</string>
     <string name="enroll_code_hint">MES2.… (или MES1.…)</string>
     <string name="enroll_secret_label">СЕКРЕТ (12 СИМВОЛОВ)</string>
@@ -106,8 +106,12 @@
 
     <!-- Подключение: сканирование QR -->
     <string name="enroll_scan">СКАНИРОВАТЬ QR</string>
+    <string name="enroll_paste">ВСТАВИТЬ ИЗ БУФЕРА</string>
+    <string name="enroll_paste_hint">«ВСТАВИТЬ ИЗ БУФЕРА» берёт код, скопированный на этом устройстве. На эмуляторе буфер другого эмулятора не виден: передайте код ссылкой mes://enroll?code=… (docs/EMULATOR_ENROLL.md). Секрет вводится вручную.</string>
+    <string name="enroll_paste_empty">Буфер обмена пуст. Скопируйте код на этом устройстве или передайте его ссылкой (см. подсказку ниже).</string>
+    <string name="enroll_paste_not_code">В буфере нет кода подключения (он начинается с MES2.).</string>
     <string name="enroll_scan_prompt">Наведите камеру на QR с кодом подключения. Секрет вводится вручную.</string>
-    <string name="enroll_scan_no_camera">На этом устройстве нет камеры. Введите код вручную.</string>
+    <string name="enroll_scan_no_camera">На этом устройстве нет камеры. Вставьте код из буфера или передайте его ссылкой (см. подсказку ниже).</string>
     <string name="enroll_scan_denied">Нет доступа к камере. Разрешите его в настройках телефона или введите код вручную.</string>
     <string name="enroll_scan_not_code">В QR нет кода подключения. Введите код вручную.</string>
     <string name="enroll_scan_filled">Код подставлен. Введите секрет, который командир назвал голосом.</string>

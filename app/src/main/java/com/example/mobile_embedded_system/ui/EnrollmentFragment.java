@@ -1,6 +1,9 @@
 package com.example.mobile_embedded_system.ui;
 
 import android.Manifest;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.view.View;
@@ -17,6 +20,7 @@ import androidx.fragment.app.Fragment;
 import com.example.mobile_embedded_system.AppServices;
 import com.example.mobile_embedded_system.MainActivity;
 import com.example.mobile_embedded_system.R;
+import com.example.mobile_embedded_system.enroll.EnrollmentCodeInput;
 import com.example.mobile_embedded_system.enroll.EnrollmentCodec;
 import com.example.mobile_embedded_system.enroll.EnrollmentManager;
 import com.example.mobile_embedded_system.enroll.EnrollmentRecord;
@@ -62,6 +66,53 @@ public class EnrollmentFragment extends Fragment {
         btnSubmit = view.findViewById(R.id.btnEnrollSubmit);
         btnSubmit.setOnClickListener(v -> submit());
         view.findViewById(R.id.btnEnrollScan).setOnClickListener(v -> startScan());
+        view.findViewById(R.id.btnEnrollPaste).setOnClickListener(v -> pasteFromClipboard());
+    }
+
+    @Override
+    public void onStart() {
+        super.onStart();
+        // Код может прийти ссылкой mes://enroll?code=…, пока экран закрыт или уже открыт.
+        EnrollmentCodeInput.attach(code -> {
+            if (isAdded() && getView() != null) {
+                getView().post(() -> fillCode(code));
+            }
+        });
+    }
+
+    @Override
+    public void onStop() {
+        EnrollmentCodeInput.detach();
+        super.onStop();
+    }
+
+    // ---- Буфер обмена ----
+
+    /** Подставляет код из буфера: на эмуляторе без камеры это основной путь (буфер общий с компьютером). */
+    private void pasteFromClipboard() {
+        if (working) {
+            return;
+        }
+        ClipboardManager clipboard =
+                (ClipboardManager) requireContext().getSystemService(Context.CLIPBOARD_SERVICE);
+        ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) {
+            showInfo(R.string.enroll_paste_empty, true);
+            return;
+        }
+        CharSequence text = clip.getItemAt(0).coerceToText(requireContext());
+        String code = EnrollmentCodeInput.extract(text == null ? null : text.toString());
+        if (code == null) {
+            showInfo(R.string.enroll_paste_not_code, true);
+            return;
+        }
+        fillCode(code);
+    }
+
+    private void fillCode(String code) {
+        editCode.setText(code);
+        showInfo(R.string.enroll_scan_filled, false);
+        editSecret.requestFocus();
     }
 
     // ---- QR ----
@@ -101,11 +152,9 @@ public class EnrollmentFragment extends Fragment {
         if (contents == null || !isAdded() || getView() == null) {
             return;
         }
-        String text = contents.trim();
-        if (text.startsWith(EnrollmentCodec.PREFIX) || text.startsWith(EnrollmentCodec.PREFIX_V2)) {
-            editCode.setText(text);
-            showInfo(R.string.enroll_scan_filled, false);
-            editSecret.requestFocus();
+        String code = EnrollmentCodeInput.extract(contents);
+        if (code != null) {
+            fillCode(code);
         } else {
             showInfo(R.string.enroll_scan_not_code, true);
         }

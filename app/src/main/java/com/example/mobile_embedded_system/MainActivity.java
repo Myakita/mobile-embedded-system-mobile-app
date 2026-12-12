@@ -18,6 +18,7 @@ import androidx.navigation.NavOptions;
 import androidx.navigation.fragment.NavHostFragment;
 import androidx.navigation.ui.NavigationUI;
 
+import com.example.mobile_embedded_system.enroll.EnrollmentCodeInput;
 import com.example.mobile_embedded_system.enroll.EnrollmentRecord;
 import com.example.mobile_embedded_system.enroll.Permissions;
 import com.example.mobile_embedded_system.enroll.Role;
@@ -77,6 +78,7 @@ public class MainActivity extends AppCompatActivity {
 
         setContentView(R.layout.activity_main);
         ThemeManager.applySystemBars(this);
+        offerEnrollmentLink(getIntent());
 
         View rootView = findViewById(R.id.main_root);
         if (rootView != null) {
@@ -221,6 +223,24 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        offerEnrollmentLink(intent);
+    }
+
+    /** Ссылка {@code mes://enroll?code=…} (adb или другое приложение): код уходит на экран подключения. */
+    private static void offerEnrollmentLink(android.content.Intent intent) {
+        if (intent == null || intent.getData() == null) {
+            return;
+        }
+        String code = EnrollmentCodeInput.extract(intent.getData().toString());
+        if (code != null) {
+            EnrollmentCodeInput.offer(code);
+        }
+    }
+
     // ---- Вход в приложение ----
 
     /** Замок открыт, службы готовы: на подключение, если его нет, иначе на экраны роли. */
@@ -230,6 +250,7 @@ public class MainActivity extends AppCompatActivity {
             bottomNav.setVisibility(View.GONE);
             goTo(R.id.enrollmentFragment);
         } else {
+            EnrollmentCodeInput.clear();
             configureNavigationFor(record.getRole());
             observeOrderEvents();
             bottomNav.setVisibility(View.VISIBLE);
