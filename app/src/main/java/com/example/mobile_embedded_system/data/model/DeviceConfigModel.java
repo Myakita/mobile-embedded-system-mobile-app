@@ -42,14 +42,16 @@ public class DeviceConfigModel {
     // Сетевой интерфейс Wi-Fi (§11.55)
     private boolean wifiEnabled = true;
     private String wifiSsid = "TelemetryMesh_AP";
-    private String wifiPassword = "SecretPassword123";
+    // Пароль не задаётся по умолчанию: вводится администратором, в коде секретов нет
+    private String wifiPassword = "";
 
     // Сотовый интерфейс LTE (§11.56)
     private boolean lteEnabled = true;
     private String lteApn = "internet";
 
     // Настройки MQTT (§11.57)
-    private String brokerUrl = "tcp://broker.hivemq.com:1883";
+    // Адрес брокера не имеет значения по умолчанию: задаётся в конфигурации
+    private String brokerUrl = "";
     private String networkRoot = "mesh-a";
     private String hierarchyPath = "7F10/21A0";
 

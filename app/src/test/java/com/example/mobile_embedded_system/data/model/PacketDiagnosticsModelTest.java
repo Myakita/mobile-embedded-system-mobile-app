@@ -58,6 +58,13 @@ public class PacketDiagnosticsModelTest {
     }
 
     @Test
+    public void testDiagnosticsModelBrokerUrlEmptyByDefault() {
+        PacketDiagnosticsModel model = new PacketDiagnosticsModel();
+
+        assertEquals("", model.getBrokerUrl());
+    }
+
+    @Test
     public void testDiagnosticsModelMqttProperties() {
         PacketDiagnosticsModel model = new PacketDiagnosticsModel();
         model.setBrokerUrl("tcp://test.broker:1883");

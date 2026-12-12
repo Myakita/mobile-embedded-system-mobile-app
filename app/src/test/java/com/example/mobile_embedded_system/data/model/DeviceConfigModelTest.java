@@ -29,6 +29,17 @@ public class DeviceConfigModelTest {
     }
 
     @Test
+    public void testSecretAndBrokerDefaultsAreEmpty() {
+        DeviceConfigModel config = new DeviceConfigModel();
+
+        // Ни пароля Wi-Fi, ни адреса брокера по умолчанию быть не должно
+        assertEquals("", config.getWifiPassword());
+        assertEquals("", config.getBrokerUrl());
+        // Пустые значения сериализуются без падения и остаются пустыми строками
+        assertTrue(config.toJson().contains("\"broker\":\"\""));
+    }
+
+    @Test
     public void testDeviceConfigJsonSerialization() {
         DeviceConfigModel config = new DeviceConfigModel(99881122L, 1002L, 1001L);
         config.setLoraFrequencyMhz(868);

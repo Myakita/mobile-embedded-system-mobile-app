@@ -8,15 +8,27 @@ import com.example.mobile_embedded_system.domain.network.MqttTopicBuilder;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
 
 /**
  * Менеджер дерева иерархии подразделений и перерасчёта MQTT ACL (ТЗ §1.8–1.12, §5.8–5.12).
  * Поддерживает сохранение и восстановление иерархии в локальной Room БД (US-14, AC-03.4).
+ *
+ * <p>Право командовать определяется только положением в дереве: командовать можно своими потомками
+ * ({@link #isSubordinate}). Ни имя узла, ни конкретный userId прав не дают.
+ *
+ * <p>Владелец приложения (selfUserId из enrollment) задаётся {@link #attachSelf}: дерево по умолчанию тогда
+ * строится с его узлом во главе демо-бойцов. Менеджер из {@link #detached} пуст и в БД не ходит, пока
+ * владельца нет. Правки дерева можно закрыть {@link #setEditPermission}.
  */
 public class UnitHierarchyManager {
+
+    /** Демо-бойцы, подчинённые владельцу в дереве по умолчанию: userId и подпись. */
+    private static final long[] DEMO_SUBORDINATE_USER_IDS = {1002L, 1003L};
+    private static final String[] DEMO_SUBORDINATE_NAMES = {"Стрелок", "Санинструктор"};
+    private static final String LEGACY_SEED_NETWORK = "mesh-a";
 
     public static class NodeSummary {
         public final int totalUnits;
@@ -35,21 +47,89 @@ public class UnitHierarchyManager {
     private final List<HierarchyNode> rootNodes = new ArrayList<>();
     private long nextNodeId = 100L;
     private String currentNetworkId = "mesh-a";
+    /** Владелец приложения; null, пока не задан {@link #attachSelf}. */
+    private Long selfUserId;
+    /** Сеть, пустое дерево которой заполняется деревом по умолчанию. */
+    private String seedNetworkId = LEGACY_SEED_NETWORK;
+    /** null: правки разрешены (тесты, прежние вызовы). */
+    private BooleanSupplier editPermission;
+    /** true для {@link #detached}: пока нет владельца, дерево по умолчанию не строится. */
+    private boolean ownerRequired;
 
     public UnitHierarchyManager() {
         this(null, null);
     }
 
     public UnitHierarchyManager(SubjectDao subjectDao, Executor executor) {
+        this(subjectDao, executor, true);
+    }
+
+    private UnitHierarchyManager(SubjectDao subjectDao, Executor executor, boolean seedNow) {
         this.subjectDao = subjectDao;
         this.executor = executor;
-        initDefaultHierarchy();
-        if (subjectDao != null && executor != null) {
-            loadOrPersistFromDb();
+        if (seedNow) {
+            initDefaultHierarchy();
+            if (subjectDao != null && executor != null) {
+                loadOrPersistFromDb();
+            }
         }
     }
 
+    /**
+     * Пустой менеджер для неподключённого приложения: дерева нет, в БД ничего не читается и не пишется.
+     * Дерево появляется после {@link #attachSelf}.
+     */
+    public static UnitHierarchyManager detached(SubjectDao subjectDao, Executor executor) {
+        UnitHierarchyManager manager = new UnitHierarchyManager(subjectDao, executor, false);
+        manager.ownerRequired = true;
+        return manager;
+    }
+
+    /**
+     * Задаёт владельца приложения и загружает сеть {@code networkId}. Если для этой сети в БД ничего нет,
+     * строится дерево по умолчанию с одним узлом владельца (и сохраняется); у {@link #detached} менеджера демо-бойцов нет.
+     */
+    public synchronized void attachSelf(long selfUserId, String networkId) {
+        this.selfUserId = selfUserId;
+        this.seedNetworkId = networkId != null ? networkId : LEGACY_SEED_NETWORK;
+        if (subjectDao != null && executor != null) {
+            selectNetwork(this.seedNetworkId);
+        } else {
+            switchNetwork(this.seedNetworkId, null);
+        }
+    }
+
+    /** Снимает владельца и очищает дерево в памяти; БД не трогает (стирание данных идёт отдельно). */
+    public synchronized void detach() {
+        selfUserId = null;
+        seedNetworkId = LEGACY_SEED_NETWORK;
+        ++loadGeneration;
+        rootNodes.clear();
+    }
+
+    /** @return userId владельца или null, если он не задан */
+    public synchronized Long getSelfUserId() {
+        return selfUserId;
+    }
+
+    /**
+     * Проверка права на правку дерева (addNode, moveNode, removeNode). null снимает проверку.
+     * При отказе addNode бросает SecurityException, moveNode и removeNode возвращают false; БД не трогается.
+     */
+    public synchronized void setEditPermission(BooleanSupplier permission) {
+        this.editPermission = permission;
+    }
+
+    private boolean editAllowed() {
+        BooleanSupplier permission = editPermission;
+        return permission == null || permission.getAsBoolean();
+    }
+
     private void initDefaultHierarchy() {
+        if (selfUserId != null) {
+            initSelfRootedHierarchy(selfUserId);
+            return;
+        }
         HierarchyNode battalion = new HierarchyNode(1L, "1-й Батальон", HierarchyNode.NodeType.BATTALION, null, null, "BN1");
         HierarchyNode company = new HierarchyNode(2L, "2-я Рота", HierarchyNode.NodeType.COMPANY, 1L, null, "BN1/CO2");
         HierarchyNode platoon = new HierarchyNode(3L, "3-й Взвод", HierarchyNode.NodeType.PLATOON, 2L, null, "BN1/CO2/PL3");
@@ -63,6 +143,35 @@ public class UnitHierarchyManager {
         squad.addChild(u1002);
         squad.addChild(u1003);
 
+        platoon.addChild(squad);
+        company.addChild(platoon);
+        battalion.addChild(company);
+
+        rootNodes.add(battalion);
+    }
+
+    /** Дерево по умолчанию для владельца: его узел в отделении, демо-бойцы — его потомки. */
+    private void initSelfRootedHierarchy(long self) {
+        HierarchyNode battalion = new HierarchyNode(1L, "1-й Батальон", HierarchyNode.NodeType.BATTALION, null, null, "BN1");
+        HierarchyNode company = new HierarchyNode(2L, "2-я Рота", HierarchyNode.NodeType.COMPANY, 1L, null, "BN1/CO2");
+        HierarchyNode platoon = new HierarchyNode(3L, "3-й Взвод", HierarchyNode.NodeType.PLATOON, 2L, null, "BN1/CO2/PL3");
+        HierarchyNode squad = new HierarchyNode(4L, "1-е Отделение", HierarchyNode.NodeType.SQUAD, 3L, null, "BN1/CO2/PL3/SQ1");
+        HierarchyNode owner = new HierarchyNode(5L, "Боец [" + self + "]", HierarchyNode.NodeType.SOLDIER, 4L, self,
+                "BN1/CO2/PL3/SQ1/" + self);
+
+        // Подключённому владельцу бойцов не навязываем: право командовать даёт только то, что он сам добавил
+        // в дерево. Демо-бойцы остаются лишь у менеджера без владельца-обязательности (тесты, legacy).
+        long nodeId = 6L;
+        for (int i = 0; i < DEMO_SUBORDINATE_USER_IDS.length && !ownerRequired; i++) {
+            long uid = DEMO_SUBORDINATE_USER_IDS[i];
+            if (uid == self) {
+                continue;
+            }
+            owner.addChild(new HierarchyNode(nodeId++, "Боец [" + uid + "] • " + DEMO_SUBORDINATE_NAMES[i],
+                    HierarchyNode.NodeType.SOLDIER, 5L, uid, owner.getHierarchyPath() + "/" + uid));
+        }
+
+        squad.addChild(owner);
         platoon.addChild(squad);
         company.addChild(platoon);
         battalion.addChild(company);
@@ -172,7 +281,7 @@ public class UnitHierarchyManager {
     public synchronized List<Long> getAllUnitUserIds() {
         List<Long> userIds = new ArrayList<>();
         collectUserIdsRecursive(rootNodes, userIds);
-        if (userIds.isEmpty() && subjectDao == null) {
+        if (userIds.isEmpty() && subjectDao == null && !ownerRequired) {
             userIds.add(1001L);
             userIds.add(1002L);
             userIds.add(1003L);
@@ -242,7 +351,9 @@ public class UnitHierarchyManager {
         rootNodes.clear();
         if (subjects != null && !subjects.isEmpty()) {
             reconstructFromDb(subjects);
-        } else if ("mesh-a".equals(currentNetworkId) || subjectDao == null) {
+        } else if (ownerRequired && selfUserId == null) {
+            // владельца нет: дерево не строим
+        } else if (seedNetworkId.equals(currentNetworkId) || "mesh-a".equals(currentNetworkId) || subjectDao == null) {
             initDefaultHierarchy();
             if (subjectDao != null && executor != null) {
                 queueSnapshot();
@@ -266,7 +377,7 @@ public class UnitHierarchyManager {
 
     /**
      * Валидация прав командного управления по иерархии (AC-02.2).
-     * Разрешено, если target находится в поддереве superior или superior является командиром отделения.
+     * Разрешено только если target находится в поддереве superior (или это он сам); имя узла и userId прав не дают.
      */
     public synchronized boolean isSubordinate(long superiorUserId, long targetUserId) {
         if (superiorUserId == targetUserId) {
@@ -277,18 +388,13 @@ public class UnitHierarchyManager {
         if (superiorNode == null || targetNode == null) {
             return false;
         }
-        if (isDescendant(superiorNode.getId(), targetNode.getId())) {
-            return true;
-        }
-        if (superiorNode.getParentId() != null && superiorNode.getParentId().equals(targetNode.getParentId())) {
-            if (superiorNode.getName().toLowerCase(Locale.ROOT).contains("командир") || superiorUserId == 1001L) {
-                return true;
-            }
-        }
-        return false;
+        return isDescendant(superiorNode.getId(), targetNode.getId());
     }
 
     public synchronized HierarchyNode addNode(String name, HierarchyNode.NodeType type, Long parentId, Long userId) {
+        if (!editAllowed()) {
+            throw new SecurityException("Правка иерархии запрещена ролью");
+        }
         HierarchyNode parent = null;
         if (parentId != null) {
             parent = findNodeById(parentId);
@@ -322,6 +428,7 @@ public class UnitHierarchyManager {
      * Перемещение узла с контролем циклических зависимостей (AC-02.1).
      */
     public synchronized boolean moveNode(long nodeId, Long newParentId) {
+        if (!editAllowed()) return false;
         HierarchyNode node = findNodeById(nodeId);
         if (node == null) return false;
 
@@ -365,6 +472,7 @@ public class UnitHierarchyManager {
     }
 
     public synchronized boolean removeNode(long id) {
+        if (!editAllowed()) return false;
         boolean removed = removeNodeRecursive(rootNodes, id);
         if (removed && subjectDao != null && executor != null) {
             queueSnapshot();

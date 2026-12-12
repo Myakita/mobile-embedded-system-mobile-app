@@ -22,4 +22,19 @@ public interface CommandDao {
 
     @Query("SELECT * FROM commands ORDER BY timestamp_ms DESC")
     List<CommandEntity> getAllCommandsSync();
+
+    @Query("SELECT * FROM commands WHERE id = :id")
+    CommandEntity getByIdSync(String id);
+
+    /** Приказы одного направления ("OUT" / "IN") в сети, новые первыми. */
+    @Query("SELECT * FROM commands WHERE network_id = :networkId AND direction = :direction ORDER BY timestamp_ms DESC")
+    List<CommandEntity> getByDirectionSync(String networkId, String direction);
+
+    /**
+     * Меняет статус без проверки допустимости перехода: правила переходов в
+     * {@code CommandStatus.canTransitionTo}, их соблюдает репозиторий.
+     * @return число изменённых строк (0, если приказа с таким id нет)
+     */
+    @Query("UPDATE commands SET status = :status WHERE id = :id")
+    int updateStatus(String id, String status);
 }

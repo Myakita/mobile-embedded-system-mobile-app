@@ -3,7 +3,25 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/nav_graph"
-    app:startDestination="@id/mapFragment">
+    app:startDestination="@id/gateFragment">
+
+    <fragment
+        android:id="@+id/gateFragment"
+        android:name="com.example.mobile_embedded_system.ui.GateFragment"
+        android:label="Вход"
+        tools:layout="@layout/fragment_gate" />
+
+    <fragment
+        android:id="@+id/enrollmentFragment"
+        android:name="com.example.mobile_embedded_system.ui.EnrollmentFragment"
+        android:label="Подключение"
+        tools:layout="@layout/fragment_enrollment" />
+
+    <fragment
+        android:id="@+id/fighterOrdersFragment"
+        android:name="com.example.mobile_embedded_system.ui.FighterOrdersFragment"
+        android:label="Приказы"
+        tools:layout="@layout/fragment_fighter_orders" />
 
     <fragment
         android:id="@+id/mapFragment"

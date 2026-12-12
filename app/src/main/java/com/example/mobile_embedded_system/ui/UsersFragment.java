@@ -99,7 +99,7 @@ public class UsersFragment extends Fragment {
         adapter = new UsersAdapter(new UsersAdapter.OnUserClickListener() {
             @Override
             public void onUserClick(UsersAdapter.UserItem userItem) {
-                viewModel.setActiveUserId(userItem.userId);
+                viewModel.setSelectedUnitId(userItem.userId);
                 Toast.makeText(requireContext(), "ВЫБРАН БОЕЦ: " + userItem.callsign, Toast.LENGTH_SHORT).show();
                 try {
                     NavHostFragment.findNavController(UsersFragment.this).navigate(R.id.mapFragment);
@@ -124,32 +124,41 @@ public class UsersFragment extends Fragment {
         new androidx.appcompat.app.AlertDialog.Builder(requireContext())
             .setTitle("ПРИКАЗ -> " + userItem.callsign)
             .setItems(commands, (dialog, which) -> {
-                boolean sent;
                 String cmdName;
+                TelemetryViewModel.DispatchCallback done;
                 switch (which) {
                     case 0:
-                        sent = viewModel.dispatchCheckInCommand(userItem.userId);
                         cmdName = UiText.commandLabel("CHECK_IN");
+                        done = result -> onOrderResult(result, cmdName, userItem.callsign);
+                        viewModel.dispatchCheckInCommand(userItem.userId, done);
                         break;
                     case 1:
-                        sent = viewModel.dispatchHoldCommand(userItem.userId);
                         cmdName = UiText.commandLabel("HOLD");
+                        done = result -> onOrderResult(result, cmdName, userItem.callsign);
+                        viewModel.dispatchHoldCommand(userItem.userId, done);
                         break;
                     case 2:
-                        sent = viewModel.dispatchReturnCommand(userItem.userId);
                         cmdName = UiText.commandLabel("RETURN");
+                        done = result -> onOrderResult(result, cmdName, userItem.callsign);
+                        viewModel.dispatchReturnCommand(userItem.userId, done);
                         break;
                     default:
                         return;
                 }
-                if (sent) {
-                    Toast.makeText(requireContext(), "ПРИКАЗ ПРИНЯТ: " + cmdName + " -> " + userItem.callsign, Toast.LENGTH_SHORT).show();
-                } else {
-                    Toast.makeText(requireContext(), "ПРИКАЗ НЕ ПРИНЯТ: " + cmdName, Toast.LENGTH_SHORT).show();
-                }
             })
             .setNegativeButton("ОТМЕНА", null)
             .show();
+    }
+
+    private void onOrderResult(TelemetryViewModel.DispatchResult result, String cmdName, String callsign) {
+        if (!isAdded()) {
+            return;
+        }
+        if (result.accepted) {
+            Toast.makeText(requireContext(), "ПРИКАЗ ПРИНЯТ: " + cmdName + " -> " + callsign, Toast.LENGTH_SHORT).show();
+        } else {
+            Toast.makeText(requireContext(), "ПРИКАЗ НЕ ПРИНЯТ: " + cmdName + " (" + result.reason + ")", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void setupFilters() {

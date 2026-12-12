@@ -155,9 +155,9 @@ public class UnitHierarchyManagerTest {
 
     @Test
     public void testIsSubordinateAcl() {
-        UnitHierarchyManager manager = new UnitHierarchyManager();
-        // В дефолтной иерархии 1001 - Командир отделения А, 1002 - Снайпер отделения А
-        // Командир отделения может командовать подчиненным стрелком
+        UnitHierarchyManager manager = ownedWithSquad(1001L);
+        // Владелец 1001 стоит над 1002 в дереве по умолчанию
+        // Начальник может командовать подчинённым стрелком
         assertTrue(manager.isSubordinate(1001L, 1002L));
 
         // Сам себе всегда подчинен / имеет доступ
@@ -478,16 +478,43 @@ public class UnitHierarchyManagerTest {
         assertEquals("mesh-b/BN1/#", m.generateMqttTelemetryTopic(m.findNodeById(1L), "/mesh-b/"));
     }
 
+    private static UnitHierarchyManager ownedBy(long self) {
+        UnitHierarchyManager m = UnitHierarchyManager.detached(null, null);
+        m.attachSelf(self, "mesh-a");
+        return m;
+    }
+
+    /** Владелец с бойцами 1002 и 1003, добавленными им самим под свой узел (как на экране «Иерархия»). */
+    private static UnitHierarchyManager ownedWithSquad(long self) {
+        UnitHierarchyManager m = ownedBy(self);
+        long ownerNodeId = m.findNodeByUserId(self).getId();
+        m.addNode("Боец [1002]", HierarchyNode.NodeType.SOLDIER, ownerNodeId, 1002L);
+        m.addNode("Боец [1003]", HierarchyNode.NodeType.SOLDIER, ownerNodeId, 1003L);
+        return m;
+    }
+
     @Test
-    public void commanderMayCommandEveryoneInSquad() {
-        UnitHierarchyManager m = new UnitHierarchyManager();
+    public void enrolledOwnerStartsAloneAndCommandsOnlyWhomHeAdded() {
+        UnitHierarchyManager m = ownedBy(1001L);
+        assertNull(m.findNodeByUserId(1002L));
+        assertNull(m.findNodeByUserId(1003L));
+        assertFalse(m.isSubordinate(1001L, 1002L));
+        assertTrue(m.isSubordinate(1001L, 1001L));
+        m.addNode("Боец [1002]", HierarchyNode.NodeType.SOLDIER, m.findNodeByUserId(1001L).getId(), 1002L);
+        assertTrue(m.isSubordinate(1001L, 1002L));
+        assertFalse(m.isSubordinate(1001L, 1003L));
+    }
+
+    @Test
+    public void ownerMayCommandHisDescendants() {
+        UnitHierarchyManager m = ownedWithSquad(1001L);
         assertTrue(m.isSubordinate(1001L, 1002L));
         assertTrue(m.isSubordinate(1001L, 1003L));
     }
 
     @Test
-    public void ordinarySoldiersCannotCommandPeers() {
-        UnitHierarchyManager m = new UnitHierarchyManager();
+    public void ordinarySoldiersCannotCommandPeersOrSuperior() {
+        UnitHierarchyManager m = ownedWithSquad(1001L);
         assertFalse(m.isSubordinate(1002L, 1003L));
         assertFalse(m.isSubordinate(1003L, 1002L));
         assertFalse(m.isSubordinate(1003L, 1001L));
@@ -495,33 +522,80 @@ public class UnitHierarchyManagerTest {
 
     @Test
     public void unknownTargetIsNotSubordinate() {
-        UnitHierarchyManager m = new UnitHierarchyManager();
+        UnitHierarchyManager m = ownedBy(1001L);
         assertFalse(m.isSubordinate(1001L, 9999L));
     }
 
     @Test
     public void nodeAboveInTreeMayCommandItsDescendant() {
-        UnitHierarchyManager m = new UnitHierarchyManager();
-        m.addNode("Боец [1005]", HierarchyNode.NodeType.SOLDIER, 5L, 1005L); // под бойцом 1001
+        UnitHierarchyManager m = ownedBy(1001L);
+        m.addNode("Боец [1005]", HierarchyNode.NodeType.SOLDIER, 5L, 1005L); // под владельцем
         assertTrue(m.isSubordinate(1001L, 1005L));
         assertFalse(m.isSubordinate(1005L, 1001L));
         assertFalse(m.isSubordinate(1002L, 1005L));
     }
 
     @Test
-    public void soldierNamedCommanderMayCommandSiblings() {
-        UnitHierarchyManager m = new UnitHierarchyManager();
+    public void nodeNameOrUserIdGivesNoCommandRights() {
+        UnitHierarchyManager m = new UnitHierarchyManager(); // прежнее дерево: 1001 с 1002 и 1003 в одном отделении
         m.addNode("Заместитель Командир отделения", HierarchyNode.NodeType.SOLDIER, 4L, 2001L);
-        assertTrue(m.isSubordinate(2001L, 1002L));
-        assertFalse(m.isSubordinate(1002L, 2001L));
+        assertFalse(m.isSubordinate(2001L, 1002L));
+        assertFalse(m.isSubordinate(1001L, 1002L)); // 1001 больше не особый: он только сосед
+    }
+
+    @Test
+    public void commandRightsFollowSoldierWhenMovedAway() {
+        UnitHierarchyManager m = ownedWithSquad(1001L);
+        HierarchyNode squad2 = m.addNode("2-е Отделение", HierarchyNode.NodeType.SQUAD, 3L, null);
+        assertTrue(m.moveNode(m.findNodeByUserId(1002L).getId(), squad2.getId())); // 1002 уходит из-под владельца
+        assertFalse(m.isSubordinate(1001L, 1002L));
+    }
+
+    @Test
+    public void detachedManagerHasNoTreeAndNoDemoUsers() {
+        UnitHierarchyManager m = UnitHierarchyManager.detached(null, null);
+        assertTrue(m.getRootNodes().isEmpty());
+        assertTrue(m.getAllUnitUserIds().isEmpty());
+        m.switchNetwork("mesh-a", null);
+        assertTrue(m.getRootNodes().isEmpty());
+        assertNull(m.getSelfUserId());
+    }
+
+    @Test
+    public void attachSelfBuildsTreeWithOwnerAtTheTop() {
+        UnitHierarchyManager m = ownedBy(7777L);
+        assertEquals(Long.valueOf(7777L), m.getSelfUserId());
+        assertNotNull(m.findNodeByUserId(7777L));
+        assertFalse(m.isSubordinate(7777L, 1002L)); // демо-бойцов подключённому владельцу не навязываем
+        assertNull(m.findNodeByUserId(1001L)); // демо-командира 1001 в дереве нет
+        m.detach();
+        assertNull(m.getSelfUserId());
+        assertTrue(m.getRootNodes().isEmpty());
+    }
+
+    @Test
+    public void editPermissionClosesTreeEdits() {
+        UnitHierarchyManager m = ownedWithSquad(1001L);
+        m.setEditPermission(() -> false);
+        try {
+            m.addNode("X", HierarchyNode.NodeType.SOLDIER, 4L, 3001L);
+            fail("ожидался SecurityException");
+        } catch (SecurityException expected) {
+            // ok
+        }
+        long soldier = m.findNodeByUserId(1002L).getId();
+        assertFalse(m.moveNode(soldier, 4L));
+        assertFalse(m.removeNode(soldier));
+        assertNotNull(m.findNodeById(soldier));
+        m.setEditPermission(() -> true);
+        assertTrue(m.removeNode(soldier));
     }
 
     @Test
     public void commandRightsFollowSoldierWhenMovedToAnotherSquad() {
         UnitHierarchyManager m = new UnitHierarchyManager();
         HierarchyNode squad2 = m.addNode("2-е Отделение", HierarchyNode.NodeType.SQUAD, 3L, null);
-        m.moveNode(6L, squad2.getId()); // 1002 уходит в чужое отделение
-        // Командир 1001 больше не соседний узел и не предок для 1002 — но жёстко прошитое правило 1001 тоже требует общего родителя.
+        m.moveNode(6L, squad2.getId());
         assertFalse(m.isSubordinate(1001L, 1002L));
     }
 

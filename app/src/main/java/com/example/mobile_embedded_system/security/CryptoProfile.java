@@ -7,6 +7,7 @@ import java.util.Objects;
  */
 public class CryptoProfile {
 
+    private final String networkId;
     private final String profileId;
     private final long keyId;
     private final CryptoAlgorithm algorithm;
@@ -14,13 +15,24 @@ public class CryptoProfile {
     private final long deviceSerial;
     private final long createdAtMs;
 
+    /** Профиль без привязки к сети (networkId = null); оставлен для старых вызовов. */
     public CryptoProfile(String profileId, long keyId, CryptoAlgorithm algorithm, String keyAlias, long deviceSerial) {
+        this(null, profileId, keyId, algorithm, keyAlias, deviceSerial);
+    }
+
+    /** Профиль сети: ключ адресуется парой (networkId, keyId), один keyId в разных сетях — разные ключи. */
+    public CryptoProfile(String networkId, String profileId, long keyId, CryptoAlgorithm algorithm, String keyAlias, long deviceSerial) {
+        this.networkId = networkId;
         this.profileId = profileId;
         this.keyId = keyId;
         this.algorithm = algorithm;
         this.keyAlias = keyAlias;
         this.deviceSerial = deviceSerial;
         this.createdAtMs = System.currentTimeMillis();
+    }
+
+    public String getNetworkId() {
+        return networkId;
     }
 
     public String getProfileId() {
@@ -54,6 +66,7 @@ public class CryptoProfile {
         CryptoProfile profile = (CryptoProfile) o;
         return keyId == profile.keyId &&
                 deviceSerial == profile.deviceSerial &&
+                Objects.equals(networkId, profile.networkId) &&
                 Objects.equals(profileId, profile.profileId) &&
                 algorithm == profile.algorithm &&
                 Objects.equals(keyAlias, profile.keyAlias);
@@ -61,6 +74,6 @@ public class CryptoProfile {
 
     @Override
     public int hashCode() {
-        return Objects.hash(profileId, keyId, algorithm, keyAlias, deviceSerial);
+        return Objects.hash(networkId, profileId, keyId, algorithm, keyAlias, deviceSerial);
     }
 }

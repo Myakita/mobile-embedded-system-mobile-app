@@ -12,7 +12,8 @@ import java.util.Properties;
  * Подключение к брокеру тестового стенда (репозиторий эмулятора, {@code emulator/stand}).
  * Стенд кладёт в каталог приложения два файла: {@code broker.properties} (host, port, user,
  * password) и {@code ca.crt}. Если {@code broker.properties} нет, как на обычном устройстве,
- * класс ничего не меняет в работе приложения.
+ * класс ничего не меняет в работе приложения. Адрес брокера всегда {@code ssl://}: схемы в {@code host}
+ * не принимаются, {@code tcp://} через стенд не включить.
  */
 public final class StandBrokerConfig {
 
@@ -68,12 +69,20 @@ public final class StandBrokerConfig {
         if (host == null) {
             throw new IllegalArgumentException("broker.properties: не задан host");
         }
+        if (host.contains("/") || host.chars().anyMatch(Character::isWhitespace)) {
+            throw new IllegalArgumentException("broker.properties: host должен быть именем или IP-адресом без схемы и пути");
+        }
         int port = parsePort(trimmed(properties, "port"));
         String directPort = trimmed(properties, "direct_telemetry_port");
+        String brokerUrl = "ssl://" + host + ":" + port;
+        String urlError = BrokerSecurity.brokerUrlError(brokerUrl);
+        if (urlError != null) {
+            throw new IllegalArgumentException("broker.properties: " + urlError);
+        }
         try {
             BrokerSecurity security = BrokerSecurity.of(
                     trimmed(properties, "user"), properties.getProperty("password"), caPem);
-            return new StandBrokerConfig("ssl://" + host + ":" + port, security,
+            return new StandBrokerConfig(brokerUrl, security,
                     directPort == null ? 0 : parsePort(directPort));
         } catch (GeneralSecurityException | IOException e) {
             throw new IllegalArgumentException(CA_FILE + ": не удалось прочитать сертификат: " + e.getMessage(), e);

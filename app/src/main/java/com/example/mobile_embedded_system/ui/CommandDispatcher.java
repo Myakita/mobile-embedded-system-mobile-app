@@ -1,12 +1,17 @@
 package com.example.mobile_embedded_system.ui;
 
 import com.example.mobile_embedded_system.domain.TacticalCommand;
+import com.example.mobile_embedded_system.domain.orders.CommandStatus;
 
 /**
  * Общее ядро отправки приказа: применить к имитатору (в режиме имитатора), попробовать передать в
  * эфир и записать в журнал приказов только принятый приказ. Журнал не должен содержать приказов,
  * которых экран не принял («НЕТ СВЯЗИ»), иначе история расходится с тем, что видит оператор.
  * Без Android-зависимостей, поэтому проверяется на JVM.
+ *
+ * <p>Статус записи: ушёл в эфир — DISPATCHED («отправлено», брокер принял публикацию, а не «доставлено»);
+ * принят имитатором без эфира — ACKNOWLEDGED (имитатор исполняет приказ и отвечает сразу). Вызывается на
+ * потоке репозитория: отправка читает и пишет БД (sequence), на главном потоке ей нечего делать.
  */
 final class CommandDispatcher {
 
@@ -16,7 +21,7 @@ final class CommandDispatcher {
     }
 
     interface Journal {
-        void store(long targetUserId, int commandType);
+        void store(long targetUserId, int commandType, CommandStatus status, boolean sentOverAir);
     }
 
     private final Link link;
@@ -42,7 +47,7 @@ final class CommandDispatcher {
         if (!(mock || sent)) {
             return TelemetryViewModel.DispatchResult.rejected(noLinkReason);
         }
-        journal.store(targetUserId, commandType);
+        journal.store(targetUserId, commandType, sent ? CommandStatus.DISPATCHED : CommandStatus.ACKNOWLEDGED, sent);
         return TelemetryViewModel.DispatchResult.accepted(sent);
     }
 }

@@ -1,10 +1,14 @@
 package com.example.mobile_embedded_system.domain.network;
 
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import static org.junit.Assert.assertEquals;
 
+import java.util.List;
+
+import org.eclipse.paho.client.mqttv3.MqttTopic;
 import org.junit.Test;
 
 public class MqttTopicBuilderTest {
@@ -122,6 +126,73 @@ public class MqttTopicBuilderTest {
     @Test
     public void subtreeSubscriptionTrimsSlashes() {
         assertEquals("mesh-a/7F10/#", MqttTopicBuilder.buildSubtreeSubscriptionTopic("/mesh-a/", "/7F10/"));
+    }
+
+    @Test
+    public void commandPublishedToASerialIsDeliveredByThatDevicesOwnSubscriptionOnly() {
+        long ownSerial = 0x19AA0221L;
+        long otherSerial = 0x19AA0222L;
+        String ownFilter = MqttTopicBuilder.buildDeviceSubscriptionTopic(
+                "mesh-a", "7F10/21A0/0304", MqttTopicBuilder.TYPE_COMMAND, ownSerial);
+
+        assertTrue(MqttTopic.isMatched(ownFilter,
+                MqttTopicBuilder.buildCommandPublishTopic("mesh-a", "7F10/21A0/0304", ownSerial, 1001L)));
+        assertFalse("команда на другой serial не попадает в чужую подписку", MqttTopic.isMatched(ownFilter,
+                MqttTopicBuilder.buildCommandPublishTopic("mesh-a", "7F10/21A0/0304", otherSerial, 1001L)));
+        assertFalse("userId бойца вместо serial не попадает в подписку устройства", MqttTopic.isMatched(ownFilter,
+                MqttTopicBuilder.buildCommandPublishTopic("mesh-a", "7F10/21A0/0304", 1002L, 1001L)));
+    }
+
+    private static boolean deliveredByAny(List<String> filters, String topic) {
+        for (String filter : filters) {
+            if (MqttTopic.isMatched(filter, topic)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Test
+    public void commandFromACommanderAboveTheFighterIsDeliveredEvenThoughFighterPathIsDeeper() {
+        // Случай, который терялся молча: командир публикует в свой путь, боец живёт на два уровня глубже.
+        long serial = 0x05F4108DL;
+        String fighterPath = "BN1/CO2/PL3/SQ1/1001/1002";
+        String commanderPath = "BN1/CO2/PL3/SQ1";
+        String order = MqttTopicBuilder.buildCommandPublishTopic("mesh-a", commanderPath, serial, 1001L);
+
+        assertFalse("подписка только на свой путь приказ не получает",
+                MqttTopic.isMatched(MqttTopicBuilder.buildDeviceSubscriptionTopic(
+                        "mesh-a", fighterPath, MqttTopicBuilder.TYPE_COMMAND, serial), order));
+        List<String> filters = MqttTopicBuilder.buildCommandSubscriptionsAlongPath("mesh-a", fighterPath, serial);
+        assertTrue(deliveredByAny(filters, order));
+        // командир ровно на пути бойца и командир выше всех уровней тоже доходят
+        assertTrue(deliveredByAny(filters, MqttTopicBuilder.buildCommandPublishTopic("mesh-a", fighterPath, serial, 1001L)));
+        assertTrue(deliveredByAny(filters, MqttTopicBuilder.buildCommandPublishTopic("mesh-a", "BN1", serial, 1001L)));
+    }
+
+    @Test
+    public void alongPathSubscriptionsStayAddressedToOneSerialAndOneBranch() {
+        long serial = 0x05F4108DL;
+        List<String> filters = MqttTopicBuilder.buildCommandSubscriptionsAlongPath(
+                "mesh-a", "BN1/CO2/PL3/SQ1/1001/1002", serial);
+        assertFalse("чужой serial", deliveredByAny(filters,
+                MqttTopicBuilder.buildCommandPublishTopic("mesh-a", "BN1/CO2/PL3/SQ1", serial + 1, 1001L)));
+        assertFalse("соседняя ветка", deliveredByAny(filters,
+                MqttTopicBuilder.buildCommandPublishTopic("mesh-a", "BN1/CO2/PL4", serial, 1001L)));
+        assertFalse("другая сеть", deliveredByAny(filters,
+                MqttTopicBuilder.buildCommandPublishTopic("mesh-b", "BN1/CO2/PL3/SQ1", serial, 1001L)));
+        // Граница, которую подписка не снимает: командир НИЖЕ пути бойца бойцу не адресуется.
+        assertFalse("командир глубже бойца", deliveredByAny(filters,
+                MqttTopicBuilder.buildCommandPublishTopic("mesh-a", "BN1/CO2/PL3/SQ1/1001/1002/extra", serial, 1001L)));
+    }
+
+    @Test
+    public void alongPathSubscriptionsListEveryLevelFromTheRoot() {
+        List<String> filters = MqttTopicBuilder.buildCommandSubscriptionsAlongPath("/mesh-a/", "/7F10/21A0/", 0x19AA0221L);
+        assertEquals(java.util.Arrays.asList(
+                "mesh-a/command/to/0000000019AA0221/#",
+                "mesh-a/7F10/command/to/0000000019AA0221/#",
+                "mesh-a/7F10/21A0/command/to/0000000019AA0221/#"), filters);
     }
 
     @Test

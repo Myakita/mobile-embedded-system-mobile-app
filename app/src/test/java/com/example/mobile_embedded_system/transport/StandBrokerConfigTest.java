@@ -74,6 +74,23 @@ public class StandBrokerConfigTest {
     }
 
     @Test
+    public void hostCarryingASchemeOrPathCannotSmuggleInPlainTcp() throws Exception {
+        for (String host : new String[]{"tcp://10.0.2.2", "ssl://10.0.2.2", "10.0.2.2/path", "10.0.2 .2"}) {
+            assertThrows(host, IllegalArgumentException.class,
+                    () -> StandBrokerConfig.parse(properties("host", host), caPem()));
+        }
+    }
+
+    @Test
+    public void everyAcceptedConfigurationYieldsAnSslUrlThatPassesTheBrokerUrlCheck() throws Exception {
+        StandBrokerConfig config = StandBrokerConfig.parse(
+                properties("host", "broker.test", "port", "9883"), caPem());
+
+        assertNull(BrokerSecurity.brokerUrlError(config.getBrokerUrl()));
+        assertEquals("ssl://broker.test:9883", config.getBrokerUrl());
+    }
+
+    @Test
     public void securityWithoutCredentialsAndCaLeavesOptionsUntouched() throws Exception {
         MqttConnectOptions options = new MqttConnectOptions();
         BrokerSecurity.of(null, null, null).applyTo(options);

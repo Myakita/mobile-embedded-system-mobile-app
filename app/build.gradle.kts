@@ -81,4 +81,11 @@ dependencies {
     testImplementation("androidx.arch.core:core-testing:2.2.0")
     // Сетевой транспорт телеметрии MQTT (ТЗ §4.1, §14)
     implementation("org.eclipse.paho:org.eclipse.paho.client.mqttv3:1.2.5")
+    // Биометрическая разблокировка приложения
+    implementation("androidx.biometric:biometric:1.1.0")
+    // Шифрованная БД: SQLCipher как SupportSQLiteOpenHelper.Factory для Room.
+    // @aar не тянет транзитивные зависимости, поэтому androidx.sqlite подключён явно
+    // (2.4.0 — та же версия, что у Room 2.6.1).
+    implementation("net.zetetic:sqlcipher-android:4.6.1@aar")
+    implementation("androidx.sqlite:sqlite:2.4.0")
 }

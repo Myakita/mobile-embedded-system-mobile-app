@@ -3,6 +3,7 @@ package com.example.mobile_embedded_system.security;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -84,6 +85,52 @@ public class KeyStoreManagerTest {
             fail("Ожидалось исключение CryptoException при неверном keyId");
         } catch (CryptoException e) {
             assertEquals(CryptoErrorCode.UNKNOWN_KEY, e.getErrorCode());
+        }
+    }
+
+    @Test
+    public void constructorDoesNotCreateDemoProfiles() {
+        for (long keyId : new long[]{1L, 1001L, 1002L, 1003L}) {
+            assertNull("Демо-ключ " + keyId + " не должен появляться сам", keyStoreManager.getProfile(keyId));
+        }
+    }
+
+    @Test
+    public void profilesAreSeparatedByNetwork() {
+        CryptoProfile inA = new CryptoProfile("net-a", "p", 5L, CryptoAlgorithm.AES_128_GCM, "alias-a", 1L);
+        keyStoreManager.registerProfile(inA);
+
+        assertEquals(inA, keyStoreManager.getProfile("net-a", 5L));
+        assertNull("тот же keyId в другой сети", keyStoreManager.getProfile("net-b", 5L));
+        assertNull("профиль сети не виден старому вызову без сети", keyStoreManager.getProfile(5L));
+    }
+
+    @Test
+    public void networkKeysGoThroughConfiguredStoreAndStayPerNetwork() throws Exception {
+        NetworkKeyStore networkKeys = new NetworkKeyStore(new FakeKeyBackend(), new FakeKeyBackend.MemoryBlobStore());
+        KeyStoreManager manager = new KeyStoreManager(networkKeys);
+        byte[] rawKey = new byte[16];
+        for (int i = 0; i < rawKey.length; i++) rawKey[i] = (byte) (i + 3);
+        manager.importNetworkKey("net-a", 1L, CryptoAlgorithm.AES_128_GCM, rawKey);
+
+        byte[] aad = "hdr".getBytes(StandardCharsets.UTF_8);
+        byte[] encrypted = manager.encrypt("net-a", 1L, "payload".getBytes(StandardCharsets.UTF_8), aad);
+        assertArrayEquals("payload".getBytes(StandardCharsets.UTF_8), manager.decrypt("net-a", 1L, encrypted, aad));
+        try {
+            manager.decrypt("net-b", 1L, encrypted, aad);
+            fail("Ключ другой сети не должен находиться");
+        } catch (CryptoException e) {
+            assertEquals(CryptoErrorCode.UNKNOWN_KEY, e.getErrorCode());
+        }
+    }
+
+    @Test
+    public void networkKeysWithoutConfiguredStoreAreRefused() throws Exception {
+        try {
+            keyStoreManager.importNetworkKey("net-a", 1L, CryptoAlgorithm.AES_128_GCM, new byte[16]);
+            fail("Без хранилища ключей сетей импорт должен отказывать, а не складывать ключ в память");
+        } catch (CryptoException e) {
+            assertEquals(CryptoErrorCode.UNSUPPORTED_CRYPTO, e.getErrorCode());
         }
     }
 

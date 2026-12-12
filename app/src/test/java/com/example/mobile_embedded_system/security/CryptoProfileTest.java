@@ -52,6 +52,21 @@ public class CryptoProfileTest {
     }
 
     @Test
+    public void legacyConstructorHasNoNetwork() {
+        assertEquals(null, profile().getNetworkId());
+    }
+
+    @Test
+    public void sameKeyIdInDifferentNetworksMakesProfilesDifferent() {
+        CryptoProfile a = new CryptoProfile("net-a", "p1", 7L, CryptoAlgorithm.AES_256_GCM, "alias-1", 430572065L);
+        CryptoProfile b = new CryptoProfile("net-b", "p1", 7L, CryptoAlgorithm.AES_256_GCM, "alias-1", 430572065L);
+        assertEquals("net-a", a.getNetworkId());
+        assertNotEquals(a, b);
+        assertNotEquals(a, profile());
+        assertEquals(a, new CryptoProfile("net-a", "p1", 7L, CryptoAlgorithm.AES_256_GCM, "alias-1", 430572065L));
+    }
+
+    @Test
     public void notEqualToNullOrOtherType() {
         assertNotEquals(profile(), null);
         assertNotEquals(profile(), "p1");

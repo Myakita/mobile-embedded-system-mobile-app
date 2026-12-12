@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="?attr/appBg"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <TextView
+            style="@style/Text.Label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/enroll_title"
+            android:textSize="14sp" />
+
+        <TextView
+            style="@style/Text.Value"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/enroll_hint"
+            android:textColor="?attr/appInk2"
+            android:textSize="12sp" />
+
+        <TextView
+            style="@style/Text.Label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="@string/enroll_code_label"
+            android:textSize="11sp" />
+
+        <EditText
+            android:id="@+id/editEnrollCode"
+            style="@style/Text.Value"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:background="?attr/appSurfaceSunk"
+            android:gravity="top|start"
+            android:hint="@string/enroll_code_hint"
+            android:importantForAutofill="no"
+            android:inputType="textMultiLine|textNoSuggestions"
+            android:minLines="4"
+            android:padding="8dp"
+            android:textColor="?attr/appInk"
+            android:textSize="12sp" />
+
+        <TextView
+            style="@style/Text.Label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/enroll_secret_label"
+            android:textSize="11sp" />
+
+        <EditText
+            android:id="@+id/editEnrollSecret"
+            style="@style/Text.Value"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:background="?attr/appSurfaceSunk"
+            android:hint="@string/enroll_secret_hint"
+            android:importantForAutofill="no"
+            android:inputType="textCapCharacters|textNoSuggestions"
+            android:maxLength="32"
+            android:padding="8dp"
+            android:singleLine="true"
+            android:textColor="?attr/appInk"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/btnEnrollSubmit"
+            style="@style/Text.Label"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:layout_marginTop="16dp"
+            android:background="?attr/appInk"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="@string/enroll_submit"
+            android:textColor="?attr/appSurface"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/textEnrollStatus"
+            style="@style/Text.Value"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:textColor="?attr/appStatusCritical"
+            android:textSize="12sp" />
+    </LinearLayout>
+</ScrollView>

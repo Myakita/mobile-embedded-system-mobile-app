@@ -7,6 +7,7 @@ import static org.junit.Assert.assertTrue;
 
 import com.example.mobile_embedded_system.data.model.LMashPayload;
 import com.example.mobile_embedded_system.domain.TacticalCommand;
+import com.example.mobile_embedded_system.domain.orders.CommandStatus;
 
 import org.junit.Test;
 
@@ -15,7 +16,7 @@ import java.util.List;
 
 /**
  * Журнал приказов (AC-05.3) содержит только принятые приказы: без связи в реальном режиме приказ
- * отклоняется и в БД не попадает; в режиме имитатора он принят всегда.
+ * отклоняется и в БД не попадает; в режиме имитатора он принят всегда. Статус: эфир — DISPATCHED («отправлено»), имитатор — ACKNOWLEDGED.
  */
 public class CommandDispatcherTest {
 
@@ -30,9 +31,9 @@ public class CommandDispatcherTest {
                     events.add("transmit");
                     return linkSends;
                 },
-                (target, type) -> {
+                (target, type, status, air) -> {
                     events.add("store");
-                    journal.add(target + ":" + type);
+                    journal.add(target + ":" + type + ":" + status + ":" + air);
                 },
                 NO_LINK);
     }
@@ -61,7 +62,7 @@ public class CommandDispatcherTest {
         assertTrue(r.accepted);
         assertTrue(r.sentOverAir);
         assertNull(r.reason);
-        assertEquals(java.util.Arrays.asList("1002:" + LMashPayload.CMD_HOLD), journal);
+        assertEquals(java.util.Arrays.asList("1002:" + LMashPayload.CMD_HOLD + ":" + CommandStatus.DISPATCHED + ":true"), journal);
     }
 
     @Test
@@ -72,7 +73,7 @@ public class CommandDispatcherTest {
         assertTrue(r.accepted);
         assertFalse("в эфир ничего не ушло", r.sentOverAir);
         assertEquals(java.util.Arrays.asList("mock", "transmit", "store"), events);
-        assertEquals(java.util.Arrays.asList("1002:" + LMashPayload.CMD_RETURN), journal);
+        assertEquals(java.util.Arrays.asList("1002:" + LMashPayload.CMD_RETURN + ":" + CommandStatus.ACKNOWLEDGED + ":false"), journal);
     }
 
     @Test

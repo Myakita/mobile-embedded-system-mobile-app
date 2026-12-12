@@ -27,11 +27,19 @@ public class KeyStoreManager {
     private static final String KEYSTORE_PROVIDER = "AndroidKeyStore";
 
     private final KeyStore keyStore;
-    private final Map<Long, CryptoProfile> profilesByKeyId = new HashMap<>();
+    /** Профили по составному ключу (networkId, keyId); старые вызовы без сети работают с networkId = null. */
+    private final Map<String, CryptoProfile> profilesByKey = new HashMap<>();
     private final Map<String, SecretKey> memoryKeyStore = new HashMap<>();
     private final SecureRandom secureRandom = new SecureRandom();
+    /** Ключи сетей (networkId, keyId) под обёрткой KeyBackend; null, если не настроены. */
+    private final NetworkKeyStore networkKeys;
 
     public KeyStoreManager() {
+        this(null);
+    }
+
+    public KeyStoreManager(NetworkKeyStore networkKeys) {
+        this.networkKeys = networkKeys;
         KeyStore ks;
         try {
             ks = KeyStore.getInstance(KEYSTORE_PROVIDER);
@@ -41,32 +49,25 @@ public class KeyStoreManager {
             ks = null;
         }
         this.keyStore = ks;
-        initDefaultDemoProfiles();
-    }
-
-    public synchronized void initDefaultDemoProfiles() {
-        long[] demoKeyIds = {1L, 1001L, 1002L, 1003L};
-        for (long keyId : demoKeyIds) {
-            String alias = "demo_key_" + keyId;
-            try {
-                generateKeyInKeyStore(alias, CryptoAlgorithm.AES_128_GCM);
-                CryptoProfile profile = new CryptoProfile("profile_" + keyId, keyId, CryptoAlgorithm.AES_128_GCM, alias, 99881100L + keyId);
-                registerProfile(profile);
-            } catch (CryptoException e) {
-                Log.w(TAG, "Ошибка регистрации демо-ключа keyId=" + keyId + ": " + e.getMessage());
-            }
-        }
     }
 
     public synchronized void registerProfile(CryptoProfile profile) {
         if (profile != null) {
-            profilesByKeyId.put(profile.getKeyId(), profile);
-            Log.i(TAG, "Зарегистрирован CryptoProfile: id=" + profile.getProfileId() + ", keyId=" + profile.getKeyId() + ", algo=" + (profile.getAlgorithm() != null ? profile.getAlgorithm().getName() : "null"));
+            profilesByKey.put(profileKey(profile.getNetworkId(), profile.getKeyId()), profile);
+            Log.i(TAG, "Зарегистрирован CryptoProfile: id=" + profile.getProfileId() + ", networkId=" + profile.getNetworkId() + ", keyId=" + profile.getKeyId() + ", algo=" + (profile.getAlgorithm() != null ? profile.getAlgorithm().getName() : "null"));
         }
     }
 
+    private static String profileKey(String networkId, long keyId) {
+        return networkId == null ? "#" + keyId : "n" + networkId.length() + ":" + networkId + "#" + keyId;
+    }
+
     public synchronized void unregisterProfile(long keyId) {
-        CryptoProfile profile = profilesByKeyId.remove(keyId);
+        unregisterProfile(null, keyId);
+    }
+
+    public synchronized void unregisterProfile(String networkId, long keyId) {
+        CryptoProfile profile = profilesByKey.remove(profileKey(networkId, keyId));
         if (profile != null) {
             memoryKeyStore.remove(profile.getKeyAlias());
             if (keyStore != null) {
@@ -83,7 +84,32 @@ public class KeyStoreManager {
     }
 
     public synchronized CryptoProfile getProfile(long keyId) {
-        return profilesByKeyId.get(keyId);
+        return getProfile(null, keyId);
+    }
+
+    /** Профиль строго этой сети: тот же keyId в другой сети — другой профиль. */
+    public synchronized CryptoProfile getProfile(String networkId, long keyId) {
+        return profilesByKey.get(profileKey(networkId, keyId));
+    }
+
+    private NetworkKeyStore requireNetworkKeys() throws CryptoException {
+        if (networkKeys == null) {
+            throw new CryptoException(CryptoErrorCode.UNSUPPORTED_CRYPTO, "Хранилище ключей сетей не настроено");
+        }
+        return networkKeys;
+    }
+
+    /** Импорт ключа сети: материал уходит под обёртку KeyBackend, в памяти не остаётся. */
+    public void importNetworkKey(String networkId, long keyId, CryptoAlgorithm algorithm, byte[] rawKey) throws CryptoException {
+        requireNetworkKeys().importKey(networkId, keyId, algorithm, rawKey);
+    }
+
+    public byte[] encrypt(String networkId, long keyId, byte[] plaintext, byte[] aad) throws CryptoException {
+        return requireNetworkKeys().encrypt(networkId, keyId, plaintext, aad);
+    }
+
+    public byte[] decrypt(String networkId, long keyId, byte[] encryptedPayload, byte[] aad) throws CryptoException {
+        return requireNetworkKeys().decrypt(networkId, keyId, encryptedPayload, aad);
     }
 
     public synchronized SecretKey generateKeyInKeyStore(String alias, CryptoAlgorithm algorithm) throws CryptoException {

@@ -1,5 +1,7 @@
 package com.example.mobile_embedded_system.domain.network;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 
@@ -23,13 +25,21 @@ public final class MqttTopicBuilder {
         return buildTopic(networkRoot, hierarchyPath, TYPE_TELEMETRY, formatHexId(destinationId), formatHexId(sourceId));
     }
 
+    /**
+     * Топик команды вниз: {@code <root>/<path>/command/to/<серийный номер устройства>/from/<источник>}
+     * (protocol/spec/lmash-v1.md, «Команды вниз»). Адресат - серийный номер устройства, а не userId бойца:
+     * по userId никто не подписан. Подпись метода не менялась, поменялся смысл второго числового аргумента.
+     *
+     * @param destinationSerial серийный номер устройства-получателя
+     * @param sourceId          идентификатор источника (командира)
+     */
     public static String buildCommandPublishTopic(
             String networkRoot,
             String hierarchyPath,
-            long destinationId,
+            long destinationSerial,
             long sourceId
     ) {
-        return buildTopic(networkRoot, hierarchyPath, TYPE_COMMAND, formatHexId(destinationId), formatHexId(sourceId));
+        return buildTopic(networkRoot, hierarchyPath, TYPE_COMMAND, formatHexId(destinationSerial), formatHexId(sourceId));
     }
 
     /**
@@ -45,6 +55,39 @@ public final class MqttTopicBuilder {
         String cleanRoot = sanitize(networkRoot);
         String cleanPath = sanitize(hierarchyPath);
         return cleanRoot + "/" + cleanPath + "/" + messageType + "/to/" + formatHexId(myId) + "/#";
+    }
+
+    /**
+     * Подписки устройства на команды по всем уровням иерархии от корня сети до его собственного пути:
+     * {@code <root>/command/to/<serial>/#}, {@code <root>/<p1>/command/to/<serial>/#},
+     * {@code <root>/<p1>/<p2>/command/to/<serial>/#} и так до {@code <root>/<path>/command/to/<serial>/#}.
+     *
+     * <p>Командир публикует приказ в путь из своего кода, а боец живёт глубже него. Подписка только на свой путь
+     * молча теряла такой приказ (брокер принимал публикацию, у бойца подписчика не было). Теперь приказ доходит
+     * от любого командира, чей путь выше бойца или совпадает с ним. Адресат по-прежнему один серийный номер,
+     * чужие приказы бойцу не приходят.
+     */
+    public static List<String> buildCommandSubscriptionsAlongPath(
+            String networkRoot,
+            String hierarchyPath,
+            long myId
+    ) {
+        String cleanRoot = sanitize(networkRoot);
+        String cleanPath = sanitize(hierarchyPath);
+        String tail = "/" + TYPE_COMMAND + "/to/" + formatHexId(myId) + "/#";
+        List<String> filters = new ArrayList<>();
+        StringBuilder prefix = new StringBuilder(cleanRoot);
+        filters.add(prefix + tail);
+        if (!cleanPath.isEmpty()) {
+            for (String segment : cleanPath.split("/")) {
+                if (segment.isEmpty()) {
+                    continue;
+                }
+                prefix.append('/').append(segment);
+                filters.add(prefix + tail);
+            }
+        }
+        return filters;
     }
 
     /**

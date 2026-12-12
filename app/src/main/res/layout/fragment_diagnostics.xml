@@ -51,7 +51,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="БРОКЕР: tcp://broker.hivemq.com:1883"
+                android:text="БРОКЕР: не задан"
                 android:textSize="12sp" />
 
             <TextView
@@ -259,7 +259,7 @@
                     android:layout_weight="1"
                     android:background="?attr/appBg"
                     android:gravity="center"
-                    android:text="[1001] КМД" />
+                    android:text="" />
 
                 <View
                     android:layout_width="4dp"
@@ -273,7 +273,7 @@
                     android:layout_weight="1"
                     android:background="?attr/appBg"
                     android:gravity="center"
-                    android:text="[1002] СТР" />
+                    android:text="" />
 
                 <View
                     android:layout_width="4dp"
@@ -287,7 +287,7 @@
                     android:layout_weight="1"
                     android:background="?attr/appBg"
                     android:gravity="center"
-                    android:text="[1003] САН" />
+                    android:text="" />
             </LinearLayout>
 
             <TextView
@@ -340,6 +340,22 @@
             android:text="СБРОСИТЬ СЧЁТЧИКИ ПАКЕТОВ"
             android:textColor="?attr/appSurface"
             android:textSize="12sp" />
+
+        <!-- Стирание всех данных приложения (подключение, ключи, БД, настройки) -->
+        <TextView
+            android:id="@+id/btnWipeAll"
+            style="@style/Text.Label"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:layout_marginTop="12dp"
+            android:background="?attr/appStatusCritical"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="@string/wipe_button"
+            android:textColor="?attr/appEmergencyText"
+            android:textSize="12sp"
+            android:textStyle="bold" />
 
     </LinearLayout>
 </ScrollView>

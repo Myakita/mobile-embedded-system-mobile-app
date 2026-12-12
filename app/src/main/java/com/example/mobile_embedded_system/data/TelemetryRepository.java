@@ -16,6 +16,7 @@ import com.example.mobile_embedded_system.data.local.SubjectDao;
 import com.example.mobile_embedded_system.data.local.SubjectEntity;
 import com.example.mobile_embedded_system.data.local.TelemetryDao;
 import com.example.mobile_embedded_system.data.local.TelemetryEntity;
+import com.example.mobile_embedded_system.domain.orders.CommandStatus;
 
 import java.util.Collections;
 import java.util.List;
@@ -34,6 +35,25 @@ public class TelemetryRepository {
     private final DeviceDao deviceDao;
     private final CommandDao commandDao;
     private final ExecutorService executorService;
+    private volatile BindingPolicy bindingPolicy;
+
+    /**
+     * Что делать с кадром от серийного номера, который в сети ни за кем не закреплён.
+     * STRICT (по умолчанию): кадр отбрасывается, привязка обязательна. LENIENT: прежнее поведение,
+     * кадр от незарегистрированного устройства принимается; только для отладки и тестов.
+     * Несовпадение userId у закреплённого устройства отбрасывается при любой политике.
+     */
+    public enum BindingPolicy { STRICT, LENIENT }
+
+    /** Итог проверки привязки кадра. */
+    public enum BindingCheck { OK, UNBOUND, MISMATCH }
+
+    /** Итог приёма кадра через {@link #insertBound}. */
+    public enum FrameResult { STORED, DUPLICATE, DROPPED_UNBOUND, DROPPED_MISMATCH }
+
+    public interface FrameCallback {
+        void onResult(FrameResult result);
+    }
 
     public TelemetryRepository(Application application) {
         AppDatabase db = AppDatabase.getInstance(application);
@@ -44,16 +64,34 @@ public class TelemetryRepository {
         this.deviceDao = db.deviceDao();
         this.commandDao = db.commandDao();
         this.executorService = Executors.newSingleThreadExecutor();
+        this.bindingPolicy = BindingPolicy.STRICT;
 
         initDefaultNetwork();
     }
 
+    /**
+     * Урезанный конструктор без таблиц устройств и бойцов: привязку проверить нечем, поэтому политика
+     * здесь LENIENT. Только для тестов; в приложении используется конструктор с Application (STRICT).
+     */
     public TelemetryRepository(TelemetryDao telemetryDao, ExecutorService executorService) {
         this(telemetryDao, null, executorService);
     }
 
+    /** См. {@link #TelemetryRepository(TelemetryDao, ExecutorService)}: LENIENT, только для тестов. */
     public TelemetryRepository(TelemetryDao telemetryDao, DeviceConfigDao deviceConfigDao, ExecutorService executorService) {
-        this(telemetryDao, deviceConfigDao, null, null, null, null, executorService);
+        this(telemetryDao, deviceConfigDao, null, null, null, null, executorService, BindingPolicy.LENIENT);
+    }
+
+    /** Политика привязки по умолчанию: STRICT. */
+    public TelemetryRepository(TelemetryDao telemetryDao,
+                               DeviceConfigDao deviceConfigDao,
+                               NetworkDao networkDao,
+                               SubjectDao subjectDao,
+                               DeviceDao deviceDao,
+                               CommandDao commandDao,
+                               ExecutorService executorService) {
+        this(telemetryDao, deviceConfigDao, networkDao, subjectDao, deviceDao, commandDao, executorService,
+                BindingPolicy.STRICT);
     }
 
     public TelemetryRepository(TelemetryDao telemetryDao,
@@ -62,7 +100,9 @@ public class TelemetryRepository {
                                SubjectDao subjectDao,
                                DeviceDao deviceDao,
                                CommandDao commandDao,
-                               ExecutorService executorService) {
+                               ExecutorService executorService,
+                               BindingPolicy bindingPolicy) {
+        this.bindingPolicy = bindingPolicy == null ? BindingPolicy.STRICT : bindingPolicy;
         this.telemetryDao = telemetryDao;
         this.deviceConfigDao = deviceConfigDao;
         this.networkDao = networkDao;
@@ -310,21 +350,101 @@ public class TelemetryRepository {
         }
     }
 
+    public BindingPolicy getBindingPolicy() {
+        return bindingPolicy;
+    }
+
+    /** Меняет политику привязки; LENIENT допустима только в отладке и тестах. */
+    public void setBindingPolicy(BindingPolicy policy) {
+        this.bindingPolicy = policy == null ? BindingPolicy.STRICT : policy;
+    }
+
     /**
      * Проверка соответствия серийного номера устройства и userId по таблице привязок (AC-01.3).
-     * @return true если привязка совпадает либо устройство пока не привязано в БД.
+     * @return true если привязка совпадает; для устройства, которое в сети не закреплено, зависит от
+     * политики: STRICT даёт false, LENIENT даёт true. Синхронная работа с БД: не вызывать с главного потока.
      */
     public boolean isDeviceBindingValid(String networkId, long deviceSerial, long userId) {
-        if (deviceDao == null || subjectDao == null) return true;
+        return checkBinding(networkId, deviceSerial, userId) == BindingCheck.OK;
+    }
+
+    /**
+     * То же, что {@link #isDeviceBindingValid}, но с причиной отказа: UNBOUND (серийный номер в сети ни за кем
+     * не закреплён) отличается от MISMATCH (закреплён за другим бойцом или привязка повреждена). Без таблиц
+     * устройств и бойцов или при ошибке БД STRICT отказывает (UNBOUND / MISMATCH), а не пропускает.
+     */
+    public BindingCheck checkBinding(String networkId, long deviceSerial, long userId) {
+        boolean lenient = bindingPolicy == BindingPolicy.LENIENT;
+        if (deviceDao == null || subjectDao == null) {
+            return lenient ? BindingCheck.OK : BindingCheck.UNBOUND;
+        }
         try {
             DeviceEntity dev = deviceDao.getDeviceBySerialSync(networkId, deviceSerial);
-            if (dev == null || dev.subjectId == null) return true;
+            if (dev == null || dev.subjectId == null) {
+                return lenient ? BindingCheck.OK : BindingCheck.UNBOUND;
+            }
             SubjectEntity subj = subjectDao.getSubjectByIdSync(networkId, dev.subjectId);
-            if (subj == null || subj.userId == null) return false;
-            return subj.userId.longValue() == userId;
+            if (subj == null || subj.userId == null) return BindingCheck.MISMATCH;
+            return subj.userId.longValue() == userId ? BindingCheck.OK : BindingCheck.MISMATCH;
         } catch (Exception e) {
-            return false;
+            return BindingCheck.MISMATCH;
         }
+    }
+
+    /**
+     * Приём кадра с проверкой привязки ДО записи: кадр, не прошедший привязку, ничего не оставляет
+     * (ни строки, ни отметки «последний сигнал»), поэтому не «сжигает» ключ дедупликации: тот же кадр
+     * (сеть, serial, sequence) принимается после того, как устройство закреплено. Колбэк вызывается на
+     * потоке исполнителя; если исполнитель остановлен, не вызывается.
+     */
+    public void insertBound(TelemetryEntity entity, FrameCallback callback) {
+        if (executorService == null || executorService.isShutdown()) {
+            return;
+        }
+        executorService.execute(() -> {
+            BindingCheck check = checkBinding(entity.networkId, entity.deviceSerial, entity.userId);
+            FrameResult result;
+            if (check == BindingCheck.UNBOUND) {
+                result = FrameResult.DROPPED_UNBOUND;
+            } else if (check == BindingCheck.MISMATCH) {
+                result = FrameResult.DROPPED_MISMATCH;
+            } else if (telemetryDao.insert(entity) != -1L) {
+                touchDeviceLastSeen(entity);
+                result = FrameResult.STORED;
+            } else {
+                result = FrameResult.DUPLICATE;
+            }
+            if (callback != null) {
+                callback.onResult(result);
+            }
+        });
+    }
+
+    public interface StatusCallback {
+        void onResult(boolean changed);
+    }
+
+    /**
+     * Переводит приказ в новый статус, если переход допустим ({@code CommandStatus.canTransitionTo}).
+     * Неизвестный id или недопустимый переход: ничего не меняется, колбэк получает false.
+     */
+    public void updateCommandStatus(String id, CommandStatus next, StatusCallback callback) {
+        if (commandDao == null || executorService == null || executorService.isShutdown()) {
+            if (callback != null) {
+                callback.onResult(false);
+            }
+            return;
+        }
+        executorService.execute(() -> {
+            boolean changed = false;
+            CommandEntity current = commandDao.getByIdSync(id);
+            if (current != null && current.statusValue().canTransitionTo(next)) {
+                changed = commandDao.updateStatus(id, next.name()) > 0;
+            }
+            if (callback != null) {
+                callback.onResult(changed);
+            }
+        });
     }
 
     public LiveData<List<DeviceEntity>> getDevicesForNetwork(String networkId) {

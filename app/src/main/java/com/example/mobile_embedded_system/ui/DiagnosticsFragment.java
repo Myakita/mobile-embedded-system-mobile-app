@@ -12,6 +12,7 @@ import androidx.annotation.Nullable;
 import androidx.fragment.app.Fragment;
 import androidx.lifecycle.ViewModelProvider;
 
+import com.example.mobile_embedded_system.MainActivity;
 import com.example.mobile_embedded_system.R;
 import com.example.mobile_embedded_system.data.local.TelemetryEntity;
 import com.example.mobile_embedded_system.data.model.PacketDiagnosticsModel;
@@ -26,7 +27,10 @@ import java.util.Locale;
 public class DiagnosticsFragment extends Fragment {
 
     private TelemetryViewModel viewModel;
-    private long selectedUnitId = 1001L;
+    private long selectedUnitId;
+    /** Бойцы, которых показывают кнопки выбора (до трёх первых из состава); остальные кнопки скрыты. */
+    private final long[] unitIds = new long[3];
+    private int unitCount;
 
     private TextView textMqttStatusBadge;
     private TextView textDiagBroker;
@@ -40,9 +44,8 @@ public class DiagnosticsFragment extends Fragment {
     private TextView textStatCryptoErrors;
     private TextView textStatMalformed;
 
-    private TextView btnDiag1001;
-    private TextView btnDiag1002;
-    private TextView btnDiag1003;
+    private TextView[] unitButtons;
+    private TextView btnWipeAll;
 
     private TextView textDiagDeviceSerial;
     private TextView textDiagLastSeq;
@@ -82,9 +85,12 @@ public class DiagnosticsFragment extends Fragment {
         textStatCryptoErrors = view.findViewById(R.id.textStatCryptoErrors);
         textStatMalformed = view.findViewById(R.id.textStatMalformed);
 
-        btnDiag1001 = view.findViewById(R.id.btnDiag1001);
-        btnDiag1002 = view.findViewById(R.id.btnDiag1002);
-        btnDiag1003 = view.findViewById(R.id.btnDiag1003);
+        unitButtons = new TextView[] {
+                view.findViewById(R.id.btnDiag1001),
+                view.findViewById(R.id.btnDiag1002),
+                view.findViewById(R.id.btnDiag1003)};
+        btnWipeAll = view.findViewById(R.id.btnWipeAll);
+        btnWipeAll.setOnClickListener(v -> confirmWipe());
 
         textDiagDeviceSerial = view.findViewById(R.id.textDiagDeviceSerial);
         textDiagLastSeq = view.findViewById(R.id.textDiagLastSeq);
@@ -103,10 +109,47 @@ public class DiagnosticsFragment extends Fragment {
     }
 
     private void setupUnitButtons() {
-        btnDiag1001.setOnClickListener(v -> selectUnit(1001L));
-        btnDiag1002.setOnClickListener(v -> selectUnit(1002L));
-        btnDiag1003.setOnClickListener(v -> selectUnit(1003L));
+        java.util.List<Long> squad = viewModel.getSquadUserIds();
+        unitCount = Math.min(squad.size(), unitIds.length);
+        for (int i = 0; i < unitButtons.length; i++) {
+            if (i < unitCount) {
+                final long userId = squad.get(i);
+                unitIds[i] = userId;
+                unitButtons[i].setText("[" + userId + "]");
+                unitButtons[i].setVisibility(View.VISIBLE);
+                unitButtons[i].setOnClickListener(v -> selectUnit(userId));
+            } else {
+                unitButtons[i].setVisibility(View.GONE);
+            }
+        }
+        long preferred = viewModel.getSelectedUnitId();
+        boolean listed = false;
+        for (int i = 0; i < unitCount; i++) {
+            listed |= unitIds[i] == preferred;
+        }
+        selectedUnitId = listed ? preferred : (unitCount > 0 ? unitIds[0] : viewModel.getSelfUserId());
         updateUnitButtonsUI();
+    }
+
+    /** «Стереть всё»: подтверждение, затем стирание и возврат к подключению. */
+    private void confirmWipe() {
+        new androidx.appcompat.app.AlertDialog.Builder(requireContext())
+                .setTitle(R.string.wipe_title)
+                .setMessage(R.string.wipe_message)
+                .setNegativeButton(R.string.wipe_cancel, null)
+                .setPositiveButton(R.string.wipe_confirm, (dialog, which) -> {
+                    btnWipeAll.setEnabled(false);
+                    final android.content.Context app = requireContext().getApplicationContext();
+                    final MainActivity host = (MainActivity) requireActivity();
+                    viewModel.wipeAll(report -> {
+                        String message = report.allOk()
+                                ? app.getString(R.string.wipe_done)
+                                : app.getString(R.string.wipe_partial, String.valueOf(report.failedSteps()));
+                        Toast.makeText(app, message, Toast.LENGTH_LONG).show();
+                        host.onWiped();
+                    });
+                })
+                .show();
     }
 
     private void selectUnit(long userId) {
@@ -120,9 +163,9 @@ public class DiagnosticsFragment extends Fragment {
         int surfaceColor = resolveThemeColor(R.attr.appSurface);
         int bgColor = resolveThemeColor(R.attr.appBg);
 
-        applyButtonStyle(btnDiag1001, selectedUnitId == 1001L, inkColor, surfaceColor, bgColor, inkColor);
-        applyButtonStyle(btnDiag1002, selectedUnitId == 1002L, inkColor, surfaceColor, bgColor, inkColor);
-        applyButtonStyle(btnDiag1003, selectedUnitId == 1003L, inkColor, surfaceColor, bgColor, inkColor);
+        for (int i = 0; i < unitCount; i++) {
+            applyButtonStyle(unitButtons[i], selectedUnitId == unitIds[i], inkColor, surfaceColor, bgColor, inkColor);
+        }
     }
 
     private int resolveThemeColor(int attrResId) {

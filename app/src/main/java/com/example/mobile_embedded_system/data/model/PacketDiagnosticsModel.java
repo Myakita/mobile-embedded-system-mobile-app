@@ -18,7 +18,7 @@ public class PacketDiagnosticsModel {
     private final AtomicLong directWifiPacketsCount = new AtomicLong(0L);
 
     // Состояние соединения (§1.99, AC-07)
-    private String brokerUrl = "tcp://broker.hivemq.com:1883";
+    private String brokerUrl = "";
     private String connectionState = "ОТКЛЮЧЕНО";
     private long lastReconnectTimestampMs = System.currentTimeMillis();
     private String activeSubscriptionTopic = "mesh-a/7F10/21A0/#";

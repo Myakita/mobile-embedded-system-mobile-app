@@ -23,6 +23,43 @@ final class TelemetryMigrations {
     private TelemetryMigrations() {
     }
 
+    /**
+     * Миграция 8 -> 9: таблицы enrollment и seq_state, статус и направление у приказов. Существующие
+     * строки telemetry_records и commands не трогаются; старые приказы получают status = DISPATCHED
+     * (они уходили в сеть) и direction = OUT (входящих приказов до версии 9 не хранили). Тексты таблиц
+     * должны совпадать с {@link EnrollmentEntity}, {@link SeqEntity} и {@link CommandEntity}: DEFAULT
+     * в колонках commands нужен только для ALTER (SQLite не добавит NOT NULL без значения по умолчанию),
+     * в сущности он намеренно не объявлен, поэтому проверка схемы Room его не сравнивает.
+     */
+    static String[] migrate8to9() {
+        return new String[]{
+                "CREATE TABLE IF NOT EXISTS enrollment ("
+                        + "id INTEGER NOT NULL, "
+                        + "network_id TEXT NOT NULL, "
+                        + "role TEXT NOT NULL, "
+                        + "user_id INTEGER NOT NULL, "
+                        + "serial TEXT NOT NULL, "
+                        + "root TEXT NOT NULL, "
+                        + "hierarchy_path TEXT NOT NULL, "
+                        + "key_id INTEGER NOT NULL, "
+                        + "algorithm TEXT NOT NULL, "
+                        + "broker_host TEXT NOT NULL, "
+                        + "broker_port INTEGER NOT NULL, "
+                        + "ca_pem BLOB NOT NULL, "
+                        + "not_after_epoch_sec INTEGER NOT NULL, "
+                        + "enrolled_at_ms INTEGER NOT NULL, "
+                        + "PRIMARY KEY(id))",
+                "CREATE TABLE IF NOT EXISTS seq_state ("
+                        + "kind TEXT NOT NULL, "
+                        + "network_id TEXT NOT NULL, "
+                        + "source TEXT NOT NULL, "
+                        + "value INTEGER NOT NULL, "
+                        + "PRIMARY KEY(kind, network_id, source))",
+                "ALTER TABLE commands ADD COLUMN status TEXT NOT NULL DEFAULT 'DISPATCHED'",
+                "ALTER TABLE commands ADD COLUMN direction TEXT NOT NULL DEFAULT 'OUT'"
+        };
+    }
+
     static String[] migrate7to8() {
         String columnList = String.join(", ", COLUMNS);
         StringBuilder select = new StringBuilder();

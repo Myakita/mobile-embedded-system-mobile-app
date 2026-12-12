@@ -1,6 +1,7 @@
 package com.example.mobile_embedded_system.transport;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
@@ -13,6 +14,7 @@ import com.example.mobile_embedded_system.data.local.TelemetryDao;
 import com.example.mobile_embedded_system.data.local.TelemetryEntity;
 import com.example.mobile_embedded_system.data.model.LMashPayload;
 
+import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -21,11 +23,13 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -165,6 +169,69 @@ public class MqttTransportManagerTest {
         transportManager.processIncomingMessage("unit/telemetry/1001", wireOf("telemetry-v1.json"));
 
         assertEquals(1, mockDao.inserted.size());
+    }
+
+    @Test
+    public void connectRefusesPlainTcpBrokerThroughTheErrorCallbackAndOpensNothing() {
+        List<String> errors = new ArrayList<>();
+        AtomicBoolean connected = new AtomicBoolean();
+
+        transportManager.connect("tcp://broker.hivemq.com:1883", "client-1", new MqttTransportManager.ConnectionCallback() {
+            @Override
+            public void onConnected() {
+                connected.set(true);
+            }
+
+            @Override
+            public void onDisconnected(String reason) {
+            }
+
+            @Override
+            public void onError(String error) {
+                errors.add(error);
+            }
+        });
+
+        assertEquals("ошибка сообщена сразу, без фонового потока", 1, errors.size());
+        assertTrue(errors.get(0), errors.get(0).contains("ssl://"));
+        assertFalse(connected.get());
+        assertFalse(transportManager.isConnected());
+    }
+
+    @Test
+    public void connectRefusesPlainTcpEvenWhenACustomCaIsSupplied() throws Exception {
+        List<String> errors = new ArrayList<>();
+
+        transportManager.connect("tcp://10.0.2.2:1883", "client-2", BrokerSecurity.of("app", "pw", null),
+                new MqttTransportManager.ConnectionCallback() {
+                    @Override
+                    public void onConnected() {
+                    }
+
+                    @Override
+                    public void onDisconnected(String reason) {
+                    }
+
+                    @Override
+                    public void onError(String error) {
+                        errors.add(error);
+                    }
+                });
+
+        assertEquals(1, errors.size());
+    }
+
+    @Test
+    public void connectOptionsAlwaysVerifyTheHostnameOverTls() throws Exception {
+        MqttConnectOptions withoutSecurity = transportManager.buildConnectOptions(null);
+        MqttConnectOptions withSecurity = transportManager.buildConnectOptions(BrokerSecurity.of("app", "pw", null));
+
+        for (MqttConnectOptions options : Arrays.asList(withoutSecurity, withSecurity)) {
+            assertTrue(options.isHttpsHostnameVerificationEnabled());
+            assertNotNull("ssl-сокет задан всегда", options.getSocketFactory());
+            assertNotNull(options.getSSLHostnameVerifier());
+        }
+        assertEquals("app", withSecurity.getUserName());
     }
 
     private static byte[] wireOf(String relativePath) throws IOException {

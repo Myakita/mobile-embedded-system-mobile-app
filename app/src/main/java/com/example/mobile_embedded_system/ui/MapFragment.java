@@ -113,7 +113,9 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
     private Marker centroidMarker = null;
     private Polyline dispersionPolyline = null;
     private boolean isExporting = false;
-    private long activeUserId = 1001L;
+    /** Выбранный на карте боец; личность владельца это selfUserId из enrollment. */
+    private long activeUserId;
+    private long selfUserId;
     private Long currentAlertUserId = null;
     private static final String TAG = "MapFragment";
     // Подписки на LiveData бойцов текущей сети; снимаются точечно, не removeObservers(owner),
@@ -182,7 +184,8 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
         viewModel = new ViewModelProvider(requireActivity()).get(TelemetryViewModel.class);
         waypointManager = viewModel.getWaypointManager();
 
-        activeUserId = viewModel.getActiveUserId();
+        selfUserId = viewModel.getSelfUserId();
+        activeUserId = viewModel.getSelectedUnitId();
         isTrackUp = viewModel.isTrackUp();
 
         initViews(view, savedInstanceState);
@@ -304,6 +307,9 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
         View panelTelemetry = requireView().findViewById(R.id.panelTelemetry);
         panelTelemetry.setOnClickListener(v -> snapCameraToActiveUnit());
         panelTelemetry.setOnLongClickListener(v -> {
+            if (!viewModel.canDispatchOrders()) {
+                return false;
+            }
             showTacticalCommandDialog(activeUserId);
             return true;
         });
@@ -317,7 +323,10 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
         if (standBroker != null) {
             viewModel.startMqttMode(standBroker.getBrokerUrl(), clientId, standBroker.getSecurity());
         } else {
-            viewModel.startMqttMode("tcp://broker.hivemq.com:1883", clientId);
+            // Публичного брокера нет: только брокер из подключения (ssl, свой CA).
+            if (!viewModel.startEnrolledMqttMode(clientId) && isAdded()) {
+                Toast.makeText(requireContext(), R.string.map_no_broker, Toast.LENGTH_LONG).show();
+            }
         }
     }
 
@@ -401,7 +410,7 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
 
     private void selectActiveUnit(long userId) {
         activeUserId = userId;
-        viewModel.setActiveUserId(userId);
+        viewModel.setSelectedUnitId(userId);
         updateSquadButtonsUI();
 
         TelemetryEntity entity = squadLatestData.get(activeUserId);
@@ -482,7 +491,7 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
                     pos.bearing
             );
         }
-        viewModel.setActiveUserId(activeUserId);
+        viewModel.setSelectedUnitId(activeUserId);
         viewModel.setTrackUp(isTrackUp);
 
         ThemeManager.select(requireActivity(), mode);
@@ -522,26 +531,35 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
                 return true;
             }
 
+            if (!viewModel.canDispatchOrders()) {
+                return false; // роль бойца: приказы не отдаёт, цель на карте не ставится
+            }
             Waypoint wp = waypointManager.addWaypoint(point.getLatitude(), point.getLongitude());
 
-            // Метку и линию наведения рисуем только если приказ принят.
-            TelemetryViewModel.DispatchResult result = viewModel.dispatchTargetCommand(activeUserId, wp);
-            if (!result.accepted) {
-                waypointManager.removeWaypoint(wp.getId());
-                Toast.makeText(requireContext(), "ПРИКАЗ НЕ ПРИНЯТ: " + result.reason, Toast.LENGTH_LONG).show();
-                return true;
-            }
+            // Метку и линию наведения рисуем только если приказ принят; итог приходит с потока отправки.
+            final long targetUserId = activeUserId;
+            viewModel.dispatchTargetCommand(targetUserId, wp, result -> {
+                if (!isAdded()) {
+                    waypointManager.removeWaypoint(wp.getId());
+                    return;
+                }
+                if (!result.accepted) {
+                    waypointManager.removeWaypoint(wp.getId());
+                    Toast.makeText(requireContext(), "ПРИКАЗ НЕ ПРИНЯТ: " + result.reason, Toast.LENGTH_LONG).show();
+                    return;
+                }
 
-            // Прежняя цель бойца и её метка снимаются при назначении новой.
-            waypointManager.assignTargetToUnit(activeUserId, wp.getId());
-            syncWaypointMarkers();
-            updateNavigationLine();
-            triggerTactileAlert();
+                // Прежняя цель бойца и её метка снимаются при назначении новой.
+                waypointManager.assignTargetToUnit(targetUserId, wp.getId());
+                syncWaypointMarkers();
+                updateNavigationLine();
+                triggerTactileAlert();
 
-            String text = result.sentOverAir
-                    ? "ПРИКАЗ ПЕРЕДАН В ЭФИР -> БОЕЦ [" + activeUserId + "]"
-                    : "ПРИКАЗ ПРИНЯТ (ИМИТАТОР) -> БОЕЦ [" + activeUserId + "]";
-            Toast.makeText(requireContext(), text, Toast.LENGTH_SHORT).show();
+                String text = result.sentOverAir
+                        ? "ПРИКАЗ ОТПРАВЛЕН -> БОЕЦ [" + targetUserId + "]"
+                        : "ПРИКАЗ ПРИНЯТ (ИМИТАТОР) -> БОЕЦ [" + targetUserId + "]";
+                Toast.makeText(requireContext(), text, Toast.LENGTH_SHORT).show();
+            });
             return true;
         });
 
@@ -595,35 +613,44 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
         new androidx.appcompat.app.AlertDialog.Builder(requireContext())
             .setTitle("ПРИКАЗ -> " + callsign)
             .setItems(commands, (dialog, which) -> {
-                boolean sent;
                 String cmdName;
+                TelemetryViewModel.DispatchCallback done;
                 switch (which) {
                     case 0:
-                        sent = viewModel.dispatchCheckInCommand(userId);
                         cmdName = UiText.commandLabel("CHECK_IN");
+                        done = result -> onOrderResult(result, cmdName, callsign);
+                        viewModel.dispatchCheckInCommand(userId, done);
                         break;
                     case 1:
-                        sent = viewModel.dispatchHoldCommand(userId);
                         cmdName = UiText.commandLabel("HOLD");
+                        done = result -> onOrderResult(result, cmdName, callsign);
+                        viewModel.dispatchHoldCommand(userId, done);
                         break;
                     case 2:
-                        sent = viewModel.dispatchReturnCommand(userId);
                         cmdName = UiText.commandLabel("RETURN");
+                        done = result -> onOrderResult(result, cmdName, callsign);
+                        viewModel.dispatchReturnCommand(userId, done);
                         break;
                     default:
                         return;
                 }
-                if (sent) {
-                    // HOLD и RETURN снимают прежний ориентир бойца (его убирает VM).
-                    syncWaypointMarkers();
-                    updateNavigationLine();
-                    Toast.makeText(requireContext(), "ПРИКАЗ ПРИНЯТ: " + cmdName + " -> " + callsign, Toast.LENGTH_SHORT).show();
-                } else {
-                    Toast.makeText(requireContext(), "ПРИКАЗ НЕ ПРИНЯТ: " + cmdName, Toast.LENGTH_SHORT).show();
-                }
             })
             .setNegativeButton("ОТМЕНА", null)
             .show();
+    }
+
+    private void onOrderResult(TelemetryViewModel.DispatchResult result, String cmdName, String callsign) {
+        if (!isAdded()) {
+            return;
+        }
+        if (result.accepted) {
+            // HOLD и RETURN снимают прежний ориентир бойца (его убирает VM).
+            syncWaypointMarkers();
+            updateNavigationLine();
+            Toast.makeText(requireContext(), "ПРИКАЗ ПРИНЯТ: " + cmdName + " -> " + callsign, Toast.LENGTH_SHORT).show();
+        } else {
+            Toast.makeText(requireContext(), "ПРИКАЗ НЕ ПРИНЯТ: " + cmdName + " (" + result.reason + ")", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void updateNavigationLine() {
@@ -660,10 +687,10 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
                 }
             }
         } else {
-            if (activeUserId == 1001L) {
+            if (activeUserId == selfUserId) {
                 textRangeBearing.setVisibility(View.GONE);
             } else {
-                TelemetryEntity commander = squadLatestData.get(1001L);
+                TelemetryEntity commander = squadLatestData.get(selfUserId);
                 if (commander != null) {
                     double dist = TacticalNavigationCalculator.calculateDistanceMeters(
                             commander.latitude, commander.longitude,
@@ -751,7 +778,7 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
         List<Long> unitIds = viewModel.getSquadUserIds();
         if (!unitIds.isEmpty() && !unitIds.contains(activeUserId)) {
             activeUserId = unitIds.get(0);
-            viewModel.setActiveUserId(activeUserId);
+            viewModel.setSelectedUnitId(activeUserId);
         }
     }
 
@@ -795,7 +822,7 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
         updateUnitMarker(entity);
         updateSquadCentroid();
 
-        if (entity.userId == 1001L) {
+        if (entity.userId == selfUserId) {
             updateRangeRings(entity.latitude, entity.longitude);
         }
 
@@ -811,7 +838,7 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
                         .build();
                 maplibreMap.easeCamera(CameraUpdateFactory.newCameraPosition(newPos), 400);
             }
-        } else if (activeUserId != 1001L && entity.userId == 1001L) {
+        } else if (activeUserId != selfUserId && entity.userId == selfUserId) {
             if (waypointManager.getAssignedWaypointForUnit(activeUserId) == null) {
                 updateNavigationLine();
             }
@@ -846,7 +873,7 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
             if (track != null) {
                 maplibreMap.removePolyline(track);
             }
-            if (userId == 1001L) {
+            if (userId == selfUserId) {
                 for (Polyline ring : rangeRingPolylines) {
                     maplibreMap.removePolyline(ring);
                 }

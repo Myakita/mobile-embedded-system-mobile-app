@@ -12,10 +12,10 @@ Android-клиент распределённой отказоустойчиво
 * **Язык и среда компиляции:** Java 17 (source/target compatibility), JDK 25 для сборочного контура (Gradle 9.6).
 * **Слой представления (UI/Presentation):** View Binding, Material Components 3, Custom Views (`HoldToConfirmButton`), реактивные подписки через AndroidX `ViewModel` + `LiveData`.
 * **Картография и геоданные:** `MapLibre Native Android SDK (v11.5.1)`, локальный рендеринг векторных/растровых тайлов без обращения к внешним CDN.
-* **Хранилище данных (Persistence):** `Room ORM (v2.6.1)` поверх SQLite (песочница приложения).
-* **Криптографическая защита:** `Android Keystore Provider` (аппаратная изоляция ключей, профили AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305).
+* **Хранилище данных (Persistence):** `Room ORM (v2.6.1)` поверх SQLite с шифрованием SQLCipher; парольная фраза обёрнута ключом Android Keystore.
+* **Криптографическая защита:** ключ сети по паре `(networkId, keyId)` обёрнут AES-256-GCM ключом `Android Keystore` (сам ключ сети в Keystore не лежит, аппаратной изоляции ключа сети нет); профили AES-128-GCM и AES-256-GCM (ChaCha20-Poly1305 только в тестах и bench). Роли, подключение и ограничения: [`docs/SECURITY.md`](../docs/SECURITY.md).
 * **Сетевые каналы связи:**
-  * **Основной (Pub/Sub):** `Eclipse Paho MQTTv3 (v1.2.5)` через TLS c взаимной аутентификацией/ACL на брокере.
+  * **Основной (Pub/Sub):** `Eclipse Paho MQTTv3 (v1.2.5)` только через `ssl://` с проверкой имени хоста и доверием к CA из подключения; взаимной аутентификации (клиентский сертификат) нет, права ограничивает ACL брокера.
   * **Прямой аварийный (Direct TCP):** `DirectConnectionManager` для сопряжения с Edge-маршрутизатором (`RouterD`) по ad-hoc Wi-Fi каналу при потере брокера.
 
 ---

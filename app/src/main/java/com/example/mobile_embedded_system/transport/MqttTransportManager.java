@@ -4,11 +4,14 @@ import android.util.Log;
 
 import com.example.mobile_embedded_system.data.TelemetryRepository;
 import com.example.mobile_embedded_system.data.local.TelemetryEntity;
-import com.example.mobile_embedded_system.data.model.DeviceConfigModel;
 import com.example.mobile_embedded_system.data.model.LMashPayload;
 import com.example.mobile_embedded_system.data.model.PacketDiagnosticsModel;
 import com.example.mobile_embedded_system.domain.network.MqttTopicBuilder;
 import com.example.mobile_embedded_system.domain.TacticalCommand;
+import com.example.mobile_embedded_system.domain.orders.CommandSequencer;
+import com.example.mobile_embedded_system.domain.orders.ReplayGuard;
+import com.example.mobile_embedded_system.domain.orders.SequenceStore;
+import com.example.mobile_embedded_system.security.CryptoErrorCode;
 import com.example.mobile_embedded_system.security.CryptoException;
 import com.example.mobile_embedded_system.security.KeyStoreManager;
 
@@ -23,15 +26,38 @@ import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
+import javax.net.ssl.SSLContext;
+
 /**
- * Сетевой транспорт телеметрии на базе MQTT для приёма mesh-пакетов (ТЗ §4.1, §14, §19).
+ * Сетевой транспорт телеметрии и команд на базе MQTT (ТЗ §4.1, §14, §19).
+ *
+ * <p>Только {@code ssl://}: любой другой адрес брокера отклоняется в {@link #connect} ошибкой в колбэке.
+ * Имя хоста сверяется с сертификатом брокера всегда, свой CA ({@link BrokerSecurity}) это не отключает.
+ *
+ * <p>Порядок обработки входящего кадра ({@link #processIncomingMessage}):
+ * <ol>
+ *   <li>длина и разбор конверта, расшифровка по паре (networkId, keyId) с пустым AAD;</li>
+ *   <li>в защищённой сети ({@link #setProtectedNetwork}) открытый 54-байтный кадр отбрасывается;</li>
+ *   <li>проверка версии/типа/TTL;</li>
+ *   <li>COMMAND уходит в командную ветку ДО привязки и дедупликации;</li>
+ *   <li>телеметрия: привязка устройства, и только потом ключ дедупликации, поэтому поддельный или
+ *       непривязанный кадр не отравляет кэш дедупликации.</li>
+ * </ol>
+ *
+ * <p>Командная ветка (боец): команду принимает только расшифрованный ключом сети кадр с адресатом, равным
+ * {@link #setOwnSerial собственному серийному номеру}, и вердиктом ACCEPT от {@link ReplayGuard}. Отметка
+ * повтора фиксируется только после того, как {@link CommandListener} вернулся без исключения.
  */
 public class MqttTransportManager {
 
@@ -39,6 +65,9 @@ public class MqttTransportManager {
 
     public static final byte FLAG_ENCRYPTED = 0x01;
     private static final int DEDUP_CACHE_SIZE = 500;
+    private static final int ENVELOPE_HEADER_SIZE = 1 + 8;
+    private static final byte[] EMPTY_AAD = new byte[0];
+    private static final int COMMAND_QOS = 1;
 
     // Настройки сети (ТЗ §1.40) - динамически настраивается через setNetworkConfig
     private String networkId = "mesh-a";
@@ -48,7 +77,13 @@ public class MqttTransportManager {
 
     private final TelemetryRepository repository;
     private final KeyStoreManager keyStoreManager;
-    private final AtomicLong commandSequence = new AtomicLong(1L);
+    /**
+     * Источник исходящих sequence. Совместимые конструкторы ставят сюда {@link InMemorySequenceStore}: он НЕ
+     * переживает перезапуск (нумерация снова с 1) и годится только для тестов и стенда. Production-код обязан
+     * передать общий постоянный sequencer (тот же, что у прямого канала) конструктором или
+     * {@link #setCommandSequencer}.
+     */
+    private volatile CommandSequencer commandSequencer;
     private final PacketDiagnosticsModel diagnosticsModel =
             new PacketDiagnosticsModel();
     private final Set<String> dedupCache = Collections.newSetFromMap(
@@ -62,19 +97,118 @@ public class MqttTransportManager {
     private MqttClient mqttClient;
     private boolean isConnecting = false;
 
+    private volatile boolean protectedNetwork;
+    private volatile CommandListener commandListener;
+    private volatile ReplayGuard replayGuard;
+    private volatile long ownSerial;
+    private volatile boolean ownSerialSet;
+    private volatile long commandKeyId;
+    private volatile boolean commandKeyIdSet;
+    private final Object commandLock = new Object();
+    private final AtomicLong commandsAccepted = new AtomicLong();
+    private final Map<DropReason, AtomicLong> dropped = new ConcurrentHashMap<>();
+
     public interface ConnectionCallback {
         void onConnected();
         void onDisconnected(String reason);
         void onError(String error);
     }
 
+    /** Получатель принятых бойцом команд. Исключение из метода означает «не принято»: отметка повтора не ставится. */
+    public interface CommandListener {
+        void onCommand(IncomingCommand command);
+    }
+
+    /** Почему входящий кадр отброшен (кроме уже существующих счётчиков {@link PacketDiagnosticsModel}). */
+    public enum DropReason {
+        /** Открытый кадр в защищённой сети. */
+        PLAINTEXT_IN_PROTECTED_NETWORK,
+        /** Команда не была зашифрована ключом сети. */
+        PLAINTEXT_COMMAND,
+        /** Адресат команды не равен собственному серийному номеру (или он не задан). */
+        WRONG_DESTINATION,
+        /** Метка времени команды вне окна {@link ReplayGuard}. */
+        STALE_COMMAND,
+        /** sequence команды не больше принятого ранее. */
+        REPLAYED_COMMAND,
+        /** Получатель команды выбросил исключение. */
+        LISTENER_FAILED
+    }
+
+    /**
+     * Принятая бойцом команда (LMash COMMAND после расшифровки). Поля телеметрии в команде не используются;
+     * координаты цели лежат в latitudeE7/longitudeE7 (см. {@link TacticalCommand#toLMashPayload}).
+     */
+    public static final class IncomingCommand {
+        private final String networkId;
+        private final long sourceUserId;
+        private final long sourceSerial;
+        private final long destinationSerial;
+        private final int commandType;
+        private final int latitudeE7;
+        private final int longitudeE7;
+        private final long sequence;
+        private final long timestampSec;
+
+        public IncomingCommand(String networkId, long sourceUserId, long sourceSerial, long destinationSerial,
+                               int commandType, int latitudeE7, int longitudeE7, long sequence, long timestampSec) {
+            this.networkId = networkId;
+            this.sourceUserId = sourceUserId;
+            this.sourceSerial = sourceSerial;
+            this.destinationSerial = destinationSerial;
+            this.commandType = commandType;
+            this.latitudeE7 = latitudeE7;
+            this.longitudeE7 = longitudeE7;
+            this.sequence = sequence;
+            this.timestampSec = timestampSec;
+        }
+
+        public String getNetworkId() { return networkId; }
+        /** userId командира в кадре. */
+        public long getSourceUserId() { return sourceUserId; }
+        /** deviceSerial источника: по нему ведётся high-water {@link ReplayGuard}. */
+        public long getSourceSerial() { return sourceSerial; }
+        public long getDestinationSerial() { return destinationSerial; }
+        /** Одно из {@code LMashPayload.CMD_*}. */
+        public int getCommandType() { return commandType; }
+        public int getLatitudeE7() { return latitudeE7; }
+        public int getLongitudeE7() { return longitudeE7; }
+        public double getLatitude() { return latitudeE7 / 1e7; }
+        public double getLongitude() { return longitudeE7 / 1e7; }
+        public long getSequence() { return sequence; }
+        /** Время Unix в секундах из кадра. */
+        public long getTimestampSec() { return timestampSec; }
+    }
+
+    /** Готовая к отправке команда: топик и байты конверта. */
+    static final class OutboundCommand {
+        final String topic;
+        final byte[] payload;
+        final long sequence;
+
+        OutboundCommand(String topic, byte[] payload, long sequence) {
+            this.topic = topic;
+            this.payload = payload;
+            this.sequence = sequence;
+        }
+    }
+
+    /**
+     * Совместимый конструктор: sequence выдаёт нестойкий in-memory sequencer (см. {@link #commandSequencer}).
+     */
     public MqttTransportManager(TelemetryRepository repository) {
         this(repository, new KeyStoreManager());
     }
 
     public MqttTransportManager(TelemetryRepository repository, KeyStoreManager keyStoreManager) {
+        this(repository, keyStoreManager, new CommandSequencer(new InMemorySequenceStore()));
+    }
+
+    public MqttTransportManager(TelemetryRepository repository, KeyStoreManager keyStoreManager,
+                                CommandSequencer commandSequencer) {
         this.repository = repository;
         this.keyStoreManager = (keyStoreManager != null) ? keyStoreManager : new KeyStoreManager();
+        this.commandSequencer = Objects.requireNonNull(commandSequencer, "commandSequencer");
     }
 
     private final Object networkLock = new Object();
@@ -88,6 +222,88 @@ public class MqttTransportManager {
         }
     }
 
+    /** Общий постоянный источник sequence (тот же экземпляр, что у прямого канала). */
+    public void setCommandSequencer(CommandSequencer commandSequencer) {
+        this.commandSequencer = Objects.requireNonNull(commandSequencer, "commandSequencer");
+    }
+
+    /**
+     * Защищённая сеть: открытый 54-байтный кадр отбрасывается, принимаются только конверты с шифрованием.
+     * По умолчанию false (стенд и прежние тесты шлют телеметрию открытым кадром).
+     */
+    public void setProtectedNetwork(boolean protectedNetwork) {
+        this.protectedNetwork = protectedNetwork;
+    }
+
+    public boolean isProtectedNetwork() {
+        return protectedNetwork;
+    }
+
+    /** Получатель команд бойца; null отключает приём команд (счётчик команд растёт, дальше они не идут). */
+    public void setCommandListener(CommandListener listener) {
+        this.commandListener = listener;
+    }
+
+    /**
+     * Защита от повтора для входящих команд. Без неё (null, по умолчанию) повтор и устаревшие метки не
+     * проверяются: так оставлено только ради прежних тестов, боевой код обязан передать guard.
+     */
+    public void setReplayGuard(ReplayGuard guard) {
+        this.replayGuard = guard;
+    }
+
+    /**
+     * Серийный номер этого устройства: на него адресуются команды. При следующем подключении (или сразу,
+     * если уже подключены) оформляются подписки {@code <root>/<prefix>/command/to/<serial>/#} на каждом уровне пути, см.
+     * {@link MqttTopicBuilder#buildCommandSubscriptionsAlongPath}.
+     */
+    public void setOwnSerial(long serial) {
+        this.ownSerial = serial;
+        this.ownSerialSet = true;
+        MqttClient client = mqttClient;
+        if (client != null && client.isConnected()) {
+            // подписка ждёт SUBACK: с вызывающего (возможно, UI) потока в сеть не ходим
+            Thread subscriber = new Thread(this::subscribeToOwnCommands, "mqtt-own-command-subscribe");
+            subscriber.setDaemon(true);
+            subscriber.start();
+        }
+    }
+
+    /**
+     * keyId сетевого ключа, которым шифруются исходящие команды (ключ лежит под парой (сеть, keyId)).
+     * Пока не задан, команды не отправляются: открытый LMash командой не уходит.
+     */
+    public void setCommandKeyId(long keyId) {
+        this.commandKeyId = keyId;
+        this.commandKeyIdSet = true;
+    }
+
+    public void clearCommandKeyId() {
+        this.commandKeyIdSet = false;
+    }
+
+    /**
+     * Параметры подключения: ssl-сокет (системные CA или CA из {@code security}), обязательная проверка имени
+     * хоста, логин/пароль из {@code security}.
+     */
+    MqttConnectOptions buildConnectOptions(BrokerSecurity security) throws GeneralSecurityException {
+        MqttConnectOptions options = new MqttConnectOptions();
+        options.setAutomaticReconnect(true);
+        options.setCleanSession(true);
+        options.setConnectionTimeout(5);
+        options.setKeepAliveInterval(10);
+
+        SSLContext sslContext = SSLContext.getInstance("TLSv1.2");
+        sslContext.init(null, null, null);
+        options.setSocketFactory(sslContext.getSocketFactory());
+        options.setHttpsHostnameVerificationEnabled(true);
+        options.setSSLHostnameVerifier(BrokerSecurity.strictHostnameVerifier());
+        if (security != null) {
+            security.applyTo(options);
+        }
+        return options;
+    }
+
     /**
      * Асинхронное подключение к брокеру телеметрии.
      */
@@ -97,10 +313,18 @@ public class MqttTransportManager {
 
     /**
      * То же, но для брокера со своим CA и/или логином (тестовый стенд, {@link StandBrokerConfig}).
-     * {@code security == null} даёт прежнее поведение.
+     * {@code security == null}: доверие системным CA. Адрес не {@code ssl://} отклоняется сразу, на вызывающем
+     * потоке, через {@link ConnectionCallback#onError}; соединение не открывается.
      */
     public synchronized void connect(String brokerUrl, String clientId, BrokerSecurity security,
                                      ConnectionCallback callback) {
+        String urlError = BrokerSecurity.brokerUrlError(brokerUrl);
+        if (urlError != null) {
+            Log.e(TAG, "Подключение отклонено: " + urlError);
+            if (callback != null) callback.onError(urlError);
+            return;
+        }
+
         if (mqttClient != null && mqttClient.isConnected()) {
             if (callback != null) callback.onConnected();
             return;
@@ -117,25 +341,8 @@ public class MqttTransportManager {
             try {
                 disconnectInternal();
                 mqttClient = new MqttClient(brokerUrl, clientId, new MemoryPersistence());
-                MqttConnectOptions options = new MqttConnectOptions();
-                options.setAutomaticReconnect(true);
-                options.setCleanSession(true);
-                options.setConnectionTimeout(5);
-                options.setKeepAliveInterval(10);
-
-                if (brokerUrl != null && brokerUrl.startsWith("ssl://")) {
-                    try {
-                        javax.net.ssl.SSLContext sslContext = javax.net.ssl.SSLContext.getInstance("TLSv1.2");
-                        sslContext.init(null, null, null);
-                        options.setSocketFactory(sslContext.getSocketFactory());
-                        Log.i(TAG, "Включен TLSv1.2 для подключения к: " + brokerUrl);
-                    } catch (Exception sslEx) {
-                        Log.e(TAG, "Ошибка настройки TLS сокета", sslEx);
-                    }
-                }
-                if (security != null) {
-                    security.applyTo(options);
-                }
+                MqttConnectOptions options = buildConnectOptions(security);
+                Log.i(TAG, "TLS 1.2 с проверкой имени хоста для подключения к: " + brokerUrl);
 
                 mqttClient.setCallback(new MqttCallbackExtended() {
                     @Override
@@ -147,6 +354,7 @@ public class MqttTransportManager {
                         diagnosticsModel.setBrokerUrl(serverURI);
                         diagnosticsModel.setActiveSubscriptionTopic(MqttTopicBuilder.buildSubtreeSubscriptionTopic(networkRoot, hierarchyPath));
                         subscribeToTelemetry();
+                        subscribeToOwnCommands();
                         if (callback != null) callback.onConnected();
                     }
 
@@ -162,15 +370,19 @@ public class MqttTransportManager {
                     public void messageArrived(String topic, MqttMessage message) {
                         synchronized (networkLock) {
                             if (generation != networkGeneration) return;
-                            String filter = MqttTopicBuilder.buildSubtreeSubscriptionTopic(networkRoot, hierarchyPath);
-                            if (MqttTopic.isMatched(filter, topic)) {
+                            if (isTopicSubscribed(topic)) {
                                 processIncomingMessage(topic, message.getPayload());
+                            } else {
+                                Log.w(TAG, "Топик вне наших подписок, кадр отброшен: " + topic);
                             }
                         }
                     }
 
                     @Override
                     public void deliveryComplete(IMqttDeliveryToken token) {
+                        // QoS 1: брокер вернул PUBACK, то есть команда ОТПРАВЛЕНА (DISPATCHED), а не доставлена
+                        // бойцу: о приёме бойцом скажет только его ответ.
+                        Log.d(TAG, "Публикация принята брокером (PUBACK)");
                     }
                 });
 
@@ -188,6 +400,26 @@ public class MqttTransportManager {
         }).start();
     }
 
+    /**
+     * Входит ли топик в то, на что мы подписаны: поддерево своего пути или собственные команды на любом уровне
+     * пути (см. {@link MqttTopicBuilder#buildCommandSubscriptionsAlongPath}). Вызывать под {@code networkLock}.
+     * Проверка нужна потому, что брокер доставляет и по подпискам, которых после смены сети уже нет.
+     */
+    boolean isTopicSubscribed(String topic) {
+        if (MqttTopic.isMatched(MqttTopicBuilder.buildSubtreeSubscriptionTopic(networkRoot, hierarchyPath), topic)) {
+            return true;
+        }
+        if (!ownSerialSet) {
+            return false;
+        }
+        for (String filter : MqttTopicBuilder.buildCommandSubscriptionsAlongPath(networkRoot, hierarchyPath, ownSerial)) {
+            if (MqttTopic.isMatched(filter, topic)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void subscribeToTelemetry() {
         try {
             if (mqttClient != null && mqttClient.isConnected()) {
@@ -200,8 +432,30 @@ public class MqttTransportManager {
         }
     }
 
+    private void subscribeToOwnCommands() {
+        if (!ownSerialSet) {
+            return;
+        }
+        try {
+            MqttClient client = mqttClient;
+            if (client != null && client.isConnected()) {
+                List<String> filters;
+                synchronized (networkLock) {
+                    filters = MqttTopicBuilder.buildCommandSubscriptionsAlongPath(networkRoot, hierarchyPath, ownSerial);
+                }
+                int[] qos = new int[filters.size()];
+                Arrays.fill(qos, COMMAND_QOS);
+                client.subscribe(filters.toArray(new String[0]), qos);
+                Log.i(TAG, "Подписка на команды оформлена на: " + filters);
+            }
+        } catch (MqttException e) {
+            Log.e(TAG, "Ошибка подписки на топик команд", e);
+        }
+    }
+
     /**
      * Обработка входящего бинарного пакета с проверкой конверта шифрования (ТЗ §14, MVP §12.60–12.69).
+     * Порядок шагов описан в документации класса.
      */
     public void processIncomingMessage(String topic, byte[] payloadBytes) {
         if (payloadBytes == null || payloadBytes.length < LMashPayload.PAYLOAD_SIZE) {
@@ -212,7 +466,13 @@ public class MqttTransportManager {
 
         diagnosticsModel.incrementTotalPackets();
 
+        final String netId;
+        synchronized (networkLock) {
+            netId = networkId;
+        }
+
         byte[] unencryptedBytes = payloadBytes;
+        boolean encrypted = false;
 
         // Проверка конверта шифрования: [1 байт флагов (0x01 = ENCRYPTED)][8 байт keyId][IV + CipherText]
         if (payloadBytes.length > LMashPayload.PAYLOAD_SIZE && (payloadBytes[0] & FLAG_ENCRYPTED) != 0) {
@@ -221,10 +481,11 @@ public class MqttTransportManager {
                 bb.order(ByteOrder.LITTLE_ENDIAN);
                 long keyId = bb.getLong();
 
-                byte[] encryptedBody = new byte[payloadBytes.length - 9];
-                System.arraycopy(payloadBytes, 9, encryptedBody, 0, encryptedBody.length);
+                byte[] encryptedBody = new byte[payloadBytes.length - ENVELOPE_HEADER_SIZE];
+                System.arraycopy(payloadBytes, ENVELOPE_HEADER_SIZE, encryptedBody, 0, encryptedBody.length);
 
-                unencryptedBytes = keyStoreManager.decrypt(keyId, encryptedBody);
+                unencryptedBytes = keyStoreManager.decrypt(netId, keyId, encryptedBody, EMPTY_AAD);
+                encrypted = true;
                 Log.d(TAG, "Успешно расшифрован пакет по keyId=" + keyId);
             } catch (CryptoException ce) {
                 diagnosticsModel.incrementDecryptionErrors();
@@ -235,6 +496,9 @@ public class MqttTransportManager {
                 Log.e(TAG, "Ошибка разбора конверта шифрования пакета", e);
                 return;
             }
+        } else if (protectedNetwork) {
+            drop(DropReason.PLAINTEXT_IN_PROTECTED_NETWORK, "открытый кадр в защищённой сети");
+            return;
         }
 
         try {
@@ -253,56 +517,149 @@ public class MqttTransportManager {
                 return;
             }
 
-            // In-Memory LRU дедупликация (Архитектура v3 §13)
-            String packetKey = TelemetryEntity.dedupKey(networkId, payload.getDeviceSerial(), payload.getSequence());
-            synchronized (dedupCache) {
-                if (dedupCache.contains(packetKey)) {
-                    diagnosticsModel.incrementDuplicatesDropped();
-                    Log.d(TAG, "Отброшен дубликат пакета (in-memory): " + packetKey);
-                    return;
-                }
-                dedupCache.add(packetKey);
-            }
-
-            // AC-01.3: Детектирование несогласованности привязки и входного сообщения
-            if (!repository.isDeviceBindingValid(networkId, payload.getDeviceSerial(), payload.getUserId())) {
-                diagnosticsModel.incrementBindingMismatchErrors();
-                Log.e(TAG, "ОШИБКА НЕСОГЛАСОВАННОСТИ (AC-01.3): Устройство [" + payload.getDeviceSerial() +
-                        "] привязано к другому бойцу, а пакет поступил с userId=" + payload.getUserId());
+            // Команды идут в свою ветку ДО привязки и дедупликации телеметрии
+            if (payload.isCommand()) {
+                handleCommand(netId, payload, encrypted);
                 return;
             }
 
-            if (payload.isTelemetry()) {
-                diagnosticsModel.incrementTelemetryPackets();
-            } else if (payload.isCommand()) {
-                diagnosticsModel.incrementCommandPackets();
-                Log.d(TAG, "Пропущен пакет не-телеметрии (type=" + payload.getMessageType() + ")");
-                return;
-            }
-
-            TelemetryEntity entity = convertToEntity(payload);
-            repository.insert(entity, inserted -> {
-                if (!inserted) {
-                    diagnosticsModel.incrementDuplicatesDropped();
-                    Log.d(TAG, "Строка (сеть=" + entity.networkId + ", serial=" + entity.deviceSerial
-                            + ", seq=" + entity.sequence + ") уже есть в БД, повторная вставка проигнорирована");
-                } else {
-                    Log.d(TAG, "Телеметрия сохранена от бойца [" + entity.userId + "], seq=" + entity.sequence);
-                }
-            });
+            handleTelemetry(netId, payload);
         } catch (IllegalArgumentException e) {
             diagnosticsModel.incrementMalformedPackets();
             Log.e(TAG, "Ошибка декодирования бинарного пакета телеметрии", e);
         }
     }
 
+    private void handleTelemetry(String netId, LMashPayload payload) {
+        String packetKey = TelemetryEntity.dedupKey(netId, payload.getDeviceSerial(), payload.getSequence());
+
+        // Дубликат уже принятого кадра отсекается без обращения к БД и без изменения кэша
+        synchronized (dedupCache) {
+            if (dedupCache.contains(packetKey)) {
+                diagnosticsModel.incrementDuplicatesDropped();
+                Log.d(TAG, "Отброшен дубликат пакета (in-memory): " + packetKey);
+                return;
+            }
+        }
+
+        // AC-01.3: привязка проверяется ДО того, как ключ дедупликации попадёт в кэш: поддельный или
+        // непривязанный кадр не мешает позже принять тот же (serial, sequence) от настоящего устройства.
+        // Политика STRICT/LENIENT - у репозитория; урезанный тестовый конструктор LENIENT без таблиц
+        // устройств даёт OK, поэтому прежние тесты без DAO проходят как раньше.
+        TelemetryRepository.BindingCheck binding =
+                repository.checkBinding(netId, payload.getDeviceSerial(), payload.getUserId());
+        if (binding != TelemetryRepository.BindingCheck.OK) {
+            diagnosticsModel.incrementBindingMismatchErrors();
+            Log.e(TAG, "ОШИБКА ПРИВЯЗКИ (AC-01.3, " + binding + "): устройство [" + payload.getDeviceSerial() +
+                    "], пакет с userId=" + payload.getUserId());
+            return;
+        }
+
+        synchronized (dedupCache) {
+            if (!dedupCache.add(packetKey)) {
+                diagnosticsModel.incrementDuplicatesDropped();
+                Log.d(TAG, "Отброшен дубликат пакета (in-memory): " + packetKey);
+                return;
+            }
+        }
+
+        diagnosticsModel.incrementTelemetryPackets();
+
+        TelemetryEntity entity = convertToEntity(netId, payload);
+        repository.insert(entity, inserted -> {
+            if (!inserted) {
+                diagnosticsModel.incrementDuplicatesDropped();
+                Log.d(TAG, "Строка (сеть=" + entity.networkId + ", serial=" + entity.deviceSerial
+                        + ", seq=" + entity.sequence + ") уже есть в БД, повторная вставка проигнорирована");
+            } else {
+                Log.d(TAG, "Телеметрия сохранена от бойца [" + entity.userId + "], seq=" + entity.sequence);
+            }
+        });
+    }
+
+    /**
+     * Командная ветка бойца. Принимается только расшифрованный ключом сети кадр, адресованный этому
+     * устройству и прошедший {@link ReplayGuard}; отметка повтора ставится после возврата получателя.
+     */
+    private void handleCommand(String netId, LMashPayload payload, boolean encrypted) {
+        diagnosticsModel.incrementCommandPackets();
+
+        CommandListener listener = commandListener;
+        if (listener == null) {
+            Log.d(TAG, "Команда пропущена: получатель команд не задан (type=" + payload.getCommandType() + ")");
+            return;
+        }
+        if (!encrypted) {
+            drop(DropReason.PLAINTEXT_COMMAND, "команда без шифрования ключом сети");
+            return;
+        }
+        if (!ownSerialSet || payload.getDestinationId() != ownSerial) {
+            drop(DropReason.WRONG_DESTINATION, "команда адресована " + payload.getDestinationId());
+            return;
+        }
+
+        ReplayGuard guard = replayGuard;
+        String source = MqttTopicBuilder.formatHexId(payload.getDeviceSerial());
+        synchronized (commandLock) {
+            if (guard != null) {
+                ReplayGuard.Verdict verdict = guard.check(netId, source, payload.getSequence(),
+                        payload.getTimestamp() * 1000L);
+                if (verdict == ReplayGuard.Verdict.STALE) {
+                    drop(DropReason.STALE_COMMAND, "метка времени команды вне окна, seq=" + payload.getSequence());
+                    return;
+                }
+                if (verdict == ReplayGuard.Verdict.REPLAY) {
+                    diagnosticsModel.incrementDuplicatesDropped();
+                    drop(DropReason.REPLAYED_COMMAND, "повтор команды, seq=" + payload.getSequence());
+                    return;
+                }
+            }
+
+            IncomingCommand command = new IncomingCommand(netId, payload.getUserId(), payload.getDeviceSerial(),
+                    payload.getDestinationId(), payload.getCommandType(), payload.getLatitudeE7(),
+                    payload.getLongitudeE7(), payload.getSequence(), payload.getTimestamp());
+            try {
+                listener.onCommand(command);
+            } catch (RuntimeException e) {
+                drop(DropReason.LISTENER_FAILED, "получатель команды завершился с ошибкой, seq=" + payload.getSequence());
+                Log.e(TAG, "Получатель команды выбросил исключение", e);
+                return;
+            }
+
+            if (guard != null) {
+                try {
+                    guard.commit(netId, source, payload.getSequence());
+                } catch (RuntimeException e) {
+                    Log.e(TAG, "Не удалось записать отметку повтора команды seq=" + payload.getSequence(), e);
+                }
+            }
+            commandsAccepted.incrementAndGet();
+        }
+    }
+
+    private void drop(DropReason reason, String detail) {
+        dropped.computeIfAbsent(reason, r -> new AtomicLong()).incrementAndGet();
+        Log.w(TAG, "Отброшен кадр (" + reason + "): " + detail);
+    }
+
     public PacketDiagnosticsModel getDiagnosticsModel() {
         return diagnosticsModel;
     }
 
-    private TelemetryEntity convertToEntity(LMashPayload payload) {
+    /** Сколько кадров отброшено по этой причине с создания менеджера. */
+    public long getDroppedCount(DropReason reason) {
+        AtomicLong counter = dropped.get(reason);
+        return counter == null ? 0L : counter.get();
+    }
+
+    /** Сколько команд принято и передано получателю. */
+    public long getCommandsAccepted() {
+        return commandsAccepted.get();
+    }
+
+    private TelemetryEntity convertToEntity(String netId, LMashPayload payload) {
         TelemetryEntity entity = new TelemetryEntity();
-        entity.networkId = networkId;
+        entity.networkId = netId;
         entity.deviceSerial = payload.getDeviceSerial();
         entity.sequence = payload.getSequence();
         entity.userId = payload.getUserId();
@@ -346,47 +703,132 @@ public class MqttTransportManager {
     }
 
     /**
-     * Публикация командного пакета в бинарном виде LMashPayload (ТЗ §4.1, §14).
+     * Старая форма без адресата. Топик команды строится по серийному номеру устройства, а userId его не даёт,
+     * поэтому публикация отклоняется. Вызывающий обязан перейти на
+     * {@link #publishCommand(TacticalCommand, long, long)} (TelemetryViewModel, пакет P8).
+     *
+     * @deprecated нет серийного номера получателя
      */
+    @Deprecated
     public boolean publishCommand(TacticalCommand command, long sourceId) {
-        return publishCommand(command, sourceId, 0L);
+        Log.e(TAG, "Команда не отправлена: не указан серийный номер получателя (publishCommand без destinationSerial)");
+        return false;
     }
 
-    public boolean publishCommand(TacticalCommand command, long sourceId, long keyId) {
-        if (mqttClient == null || !mqttClient.isConnected()) {
+    /**
+     * Публикация команды в топик {@code .../command/to/<destinationSerial>/from/<sourceId>} (ТЗ §4.1, §14).
+     * Кадр всегда шифруется ключом сети, заданным {@link #setCommandKeyId}; без него ничего не уходит.
+     * Номер sequence берёт общий {@link CommandSequencer} и расходуется при каждой попытке.
+     *
+     * <p>Возврат true означает «отправлено»: клиент синхронный, QoS 1, вызов вернулся после PUBACK брокера.
+     * Это статус DISPATCHED («отправлено»), а не доставка бойцу.
+     *
+     * @param destinationSerial серийный номер устройства бойца; кладётся и в топик, и в destinationId кадра
+     */
+    public boolean publishCommand(TacticalCommand command, long sourceId, long destinationSerial) {
+        MqttClient client = mqttClient;
+        if (client == null || !client.isConnected()) {
             return false;
         }
 
-        String topic = MqttTopicBuilder.buildCommandPublishTopic(
-                networkRoot, hierarchyPath, command.getTargetUserId(), sourceId
-        );
+        OutboundCommand outbound;
+        try {
+            outbound = prepareCommand(command, sourceId, destinationSerial);
+        } catch (CommandSequencer.SequenceException e) {
+            Log.e(TAG, "Команда не отправлена: sequence недоступен (" + e.getReason() + ")");
+            return false;
+        } catch (CryptoException e) {
+            Log.e(TAG, "Команда не отправлена: ошибка шифрования (" + e.getErrorCode().getDescription() + ")");
+            return false;
+        } catch (IllegalArgumentException e) {
+            Log.e(TAG, "Команда не отправлена: " + e.getMessage());
+            return false;
+        }
 
         try {
-            long nextSequence = commandSequence.getAndIncrement();
-            LMashPayload payload = command.toLMashPayload(nextSequence, sourceId);
-            byte[] payloadBytes = payload.toBytes();
-
-            if (keyId != 0L) {
-                byte[] encryptedBody = keyStoreManager.encrypt(keyId, payloadBytes);
-                ByteBuffer envelope = ByteBuffer.allocate(1 + 8 + encryptedBody.length);
-                envelope.order(ByteOrder.LITTLE_ENDIAN);
-                envelope.put(FLAG_ENCRYPTED);
-                envelope.putLong(keyId);
-                envelope.put(encryptedBody);
-                payloadBytes = envelope.array();
-                Log.i(TAG, "Зашифрована команда по keyId=" + keyId);
-            }
-
-            MqttMessage message = new MqttMessage(payloadBytes);
-            message.setQos(1); // Гарантированная доставка приказа
+            MqttMessage message = new MqttMessage(outbound.payload);
+            message.setQos(COMMAND_QOS); // Гарантированная доставка до брокера
             message.setRetained(false);
 
-            mqttClient.publish(topic, message);
-            Log.i(TAG, "Бинарная команда отправлена в топик: " + topic + " (seq=" + nextSequence + ")");
+            client.publish(outbound.topic, message);
+            Log.i(TAG, "Зашифрованная команда отправлена в топик: " + outbound.topic + " (seq=" + outbound.sequence + ")");
             return true;
         } catch (Exception e) {
             Log.e(TAG, "Ошибка отправки команды", e);
             return false;
+        }
+    }
+
+    /**
+     * Собирает топик и зашифрованный конверт {@code [0x01][keyId LE 8][ivLen][iv][шифротекст + тег]}.
+     * Без сети: отдельный шаг, чтобы формат можно было проверить без брокера.
+     *
+     * @throws IllegalArgumentException нет команды или серийного номера получателя
+     * @throws CryptoException          keyId не задан, ключа нет или шифрование не удалось
+     */
+    OutboundCommand prepareCommand(TacticalCommand command, long sourceId, long destinationSerial)
+            throws CryptoException {
+        if (command == null) {
+            throw new IllegalArgumentException("команда не задана");
+        }
+        if (destinationSerial == 0L) {
+            throw new IllegalArgumentException("не указан серийный номер получателя");
+        }
+        if (!commandKeyIdSet) {
+            throw new CryptoException(CryptoErrorCode.UNKNOWN_KEY, "keyId сетевого ключа для команд не задан");
+        }
+        final long keyId = commandKeyId;
+        final String netId;
+        final String root;
+        final String path;
+        synchronized (networkLock) {
+            netId = networkId;
+            root = networkRoot;
+            path = hierarchyPath;
+        }
+
+        long sequence = commandSequencer.next(netId);
+        LMashPayload payload = command.toLMashPayload(sequence, sourceId);
+        payload.setDestinationId(destinationSerial);
+        byte[] encryptedBody = keyStoreManager.encrypt(netId, keyId, payload.toBytes(), EMPTY_AAD);
+
+        ByteBuffer envelope = ByteBuffer.allocate(ENVELOPE_HEADER_SIZE + encryptedBody.length);
+        envelope.order(ByteOrder.LITTLE_ENDIAN);
+        envelope.put(FLAG_ENCRYPTED);
+        envelope.putLong(keyId);
+        envelope.put(encryptedBody);
+
+        String topic = MqttTopicBuilder.buildCommandPublishTopic(root, path, destinationSerial, sourceId);
+        return new OutboundCommand(topic, envelope.array(), sequence);
+    }
+
+    /**
+     * Нестойкое хранилище sequence для совместимых конструкторов (тесты, стенд): теряется при перезапуске.
+     */
+    private static final class InMemorySequenceStore implements SequenceStore {
+        private final Map<String, Long> outbound = new ConcurrentHashMap<>();
+        private final Map<String, Long> highWater = new ConcurrentHashMap<>();
+
+        @Override
+        public long highWater(String networkId, String source) {
+            Long value = highWater.get(networkId + "\u0000" + source);
+            return value == null ? 0L : value;
+        }
+
+        @Override
+        public void setHighWater(String networkId, String source, long seq) {
+            highWater.put(networkId + "\u0000" + source, seq);
+        }
+
+        @Override
+        public long lastOutbound(String networkId) {
+            Long value = outbound.get(networkId);
+            return value == null ? 0L : value;
+        }
+
+        @Override
+        public void setLastOutbound(String networkId, long seq) {
+            outbound.put(networkId, seq);
         }
     }
 }

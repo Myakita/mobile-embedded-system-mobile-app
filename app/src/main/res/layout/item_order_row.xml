@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_margin="4dp"
+    android:background="?attr/appSurface"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <TextView
+        android:id="@+id/textOrderKind"
+        style="@style/Text.Label"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:textSize="14sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/textOrderMeta"
+        style="@style/Text.Value"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:textColor="?attr/appInk2"
+        android:textSize="12sp" />
+
+    <TextView
+        android:id="@+id/textOrderTarget"
+        style="@style/Text.Value"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:textColor="?attr/appInk2"
+        android:textSize="12sp" />
+
+    <TextView
+        android:id="@+id/textOrderStatus"
+        style="@style/Text.Label"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:textSize="12sp" />
+
+    <TextView
+        android:id="@+id/btnOrderAck"
+        style="@style/Text.Label"
+        android:layout_width="match_parent"
+        android:layout_height="40dp"
+        android:layout_marginTop="8dp"
+        android:background="?attr/appInk"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:text="@string/orders_ack"
+        android:textColor="?attr/appSurface"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+</LinearLayout>

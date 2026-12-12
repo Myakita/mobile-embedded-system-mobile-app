@@ -119,7 +119,7 @@ public class HierarchyFragment extends Fragment {
             @Override
             public void onNodeClick(HierarchyNode node) {
                 if (node.getUserId() != null) {
-                    viewModel.setActiveUserId(node.getUserId());
+                    viewModel.setSelectedUnitId(node.getUserId());
                     Toast.makeText(requireContext(), "ВЫБРАН ЮНИТ: " + node.getName(), Toast.LENGTH_SHORT).show();
                     try {
                         NavHostFragment.findNavController(HierarchyFragment.this).navigate(R.id.mapFragment);
@@ -229,25 +229,73 @@ public class HierarchyFragment extends Fragment {
         AlertDialog.Builder builder = new AlertDialog.Builder(requireContext());
         builder.setTitle("ДОБАВИТЬ УЗЕЛ ИЕРАРХИИ");
 
+        android.widget.LinearLayout form = new android.widget.LinearLayout(requireContext());
+        form.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int pad = (int) (16 * getResources().getDisplayMetrics().density);
+        form.setPadding(pad, 0, pad, 0);
         final EditText input = new EditText(requireContext());
-        input.setHint("Название узла (например, 2-е Отделение)");
-        builder.setView(input);
+        input.setHint("Название (например, 2-е Отделение)");
+        final EditText soldierId = new EditText(requireContext());
+        soldierId.setHint("userId бойца (если добавляете бойца)");
+        soldierId.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        form.addView(input);
+        form.addView(soldierId);
+        builder.setView(form);
 
         builder.setPositiveButton("СОЗДАТЬ", (dialog, which) -> {
             String nodeName = input.getText().toString().trim();
-            if (!nodeName.isEmpty()) {
-                HierarchyNode squad = hierarchyManager.addNode(nodeName, HierarchyNode.NodeType.SQUAD,
-                        hierarchyManager.findNodeById(3L) == null ? null : 3L, null);
+            String idText = soldierId.getText().toString().trim();
+            try {
+                HierarchyNode created = idText.isEmpty() ? addSquad(nodeName) : addSoldier(nodeName, idText);
+                if (created == null) {
+                    return;
+                }
                 if (adapter != null) {
                     adapter.updateData();
                 }
-                String topic = hierarchyManager.generateMqttTelemetryTopic(squad, hierarchyManager.getCurrentNetworkId());
+                String topic = hierarchyManager.generateMqttTelemetryTopic(created, hierarchyManager.getCurrentNetworkId());
                 Toast.makeText(requireContext(), "УЗЕЛ СОЗДАН. МАРШРУТ: " + topic, Toast.LENGTH_LONG).show();
+            } catch (SecurityException e) {
+                Toast.makeText(requireContext(), "ПРАВКА ИЕРАРХИИ ЗАПРЕЩЕНА", Toast.LENGTH_LONG).show();
             }
         });
 
         builder.setNegativeButton("ОТМЕНА", (dialog, which) -> dialog.cancel());
         builder.show();
+    }
+
+    private HierarchyNode addSquad(String nodeName) {
+        if (nodeName.isEmpty()) {
+            return null;
+        }
+        return hierarchyManager.addNode(nodeName, HierarchyNode.NodeType.SQUAD,
+                hierarchyManager.findNodeById(3L) == null ? null : 3L, null);
+    }
+
+    /** Боец встаёт под узел владельца: право командовать им появляется только после этого. */
+    private HierarchyNode addSoldier(String nodeName, String idText) {
+        long userId;
+        try {
+            userId = Long.parseLong(idText);
+        } catch (NumberFormatException e) {
+            userId = -1L;
+        }
+        HierarchyNode owner = hierarchyManager.getSelfUserId() == null ? null
+                : hierarchyManager.findNodeByUserId(hierarchyManager.getSelfUserId());
+        String error = null;
+        if (userId <= 0) {
+            error = "userId бойца — положительное число";
+        } else if (owner == null) {
+            error = "В дереве нет вашего узла";
+        } else if (hierarchyManager.findNodeByUserId(userId) != null) {
+            error = "Боец [" + userId + "] уже в дереве";
+        }
+        if (error != null) {
+            Toast.makeText(requireContext(), error, Toast.LENGTH_LONG).show();
+            return null;
+        }
+        String name = nodeName.isEmpty() ? "Боец [" + userId + "]" : nodeName;
+        return hierarchyManager.addNode(name, HierarchyNode.NodeType.SOLDIER, owner.getId(), userId);
     }
 
     private void showDeleteNodeDialog(HierarchyNode node) {

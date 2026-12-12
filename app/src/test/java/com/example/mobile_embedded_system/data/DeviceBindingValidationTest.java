@@ -332,6 +332,119 @@ public class DeviceBindingValidationTest {
         assertEquals(99881100L, found.serial);
     }
 
+    // ---- Политика привязки: STRICT по умолчанию, LENIENT только явно ----
+
+    private TelemetryRepository repositoryWith(TelemetryRepository.BindingPolicy policy) {
+        return new TelemetryRepository(mockTelemetryDao, null, null, mockSubjectDao, mockDeviceDao, null,
+                new DirectExecutor(), policy);
+    }
+
+    private static TelemetryRepository.FrameResult insertBound(TelemetryRepository repo, TelemetryEntity frame) {
+        AtomicReference<TelemetryRepository.FrameResult> out = new AtomicReference<>();
+        repo.insertBound(frame, out::set);
+        assertNotNull("колбэк приёма кадра не вызван", out.get());
+        return out.get();
+    }
+
+    @Test
+    public void fullConstructorDefaultsToStrict() {
+        assertEquals(TelemetryRepository.BindingPolicy.STRICT, repository.getBindingPolicy());
+    }
+
+    @Test
+    public void strictDropsFrameFromSerialThatIsNotBoundAndStoresNothing() {
+        addSubject("subj-1001", 1001L, "КОМАНДИР");
+
+        assertFalse("нет привязки: кадр недопустим", repository.isDeviceBindingValid("mesh-a", 99881100L, 1001L));
+        assertEquals(TelemetryRepository.BindingCheck.UNBOUND, repository.checkBinding("mesh-a", 99881100L, 1001L));
+        assertEquals(TelemetryRepository.FrameResult.DROPPED_UNBOUND,
+                insertBound(repository, frame(99881100L, 1, 1001L, 1_000L)));
+        assertTrue("отброшенный кадр ничего не пишет", mockTelemetryDao.rows.isEmpty());
+        assertNull("и не создаёт устройство", repository.getDeviceBySerialSync("mesh-a", 99881100L));
+    }
+
+    @Test
+    public void lenientAcceptsFrameFromUnboundSerial() {
+        TelemetryRepository lenient = repositoryWith(TelemetryRepository.BindingPolicy.LENIENT);
+
+        assertTrue(lenient.isDeviceBindingValid("mesh-a", 99881100L, 1001L));
+        assertEquals(TelemetryRepository.FrameResult.STORED,
+                insertBound(lenient, frame(99881100L, 1, 1001L, 1_000L)));
+        assertEquals(1, mockTelemetryDao.rows.size());
+    }
+
+    @Test
+    public void lenientStillDropsFrameWithWrongUserIdForBoundSerial() {
+        addSubject("subj-1001", 1001L, "КОМАНДИР");
+        register(99881100L, "subj-1001");
+        TelemetryRepository lenient = repositoryWith(TelemetryRepository.BindingPolicy.LENIENT);
+
+        assertEquals(TelemetryRepository.FrameResult.DROPPED_MISMATCH,
+                insertBound(lenient, frame(99881100L, 1, 1002L, 1_000L)));
+        assertTrue(mockTelemetryDao.rows.isEmpty());
+    }
+
+    @Test
+    public void droppedUnboundFrameDoesNotPoisonDedupAndIsAcceptedOnceDeviceIsBound() {
+        addSubject("subj-1001", 1001L, "КОМАНДИР");
+        assertEquals(TelemetryRepository.FrameResult.DROPPED_UNBOUND,
+                insertBound(repository, frame(99881100L, 7, 1001L, 1_000L)));
+
+        register(99881100L, "subj-1001");
+
+        assertEquals("тот же кадр (serial, sequence) после привязки должен приняться",
+                TelemetryRepository.FrameResult.STORED, insertBound(repository, frame(99881100L, 7, 1001L, 1_000L)));
+        assertEquals(1, mockTelemetryDao.rows.size());
+        assertEquals("настоящий повтор по-прежнему дубликат",
+                TelemetryRepository.FrameResult.DUPLICATE, insertBound(repository, frame(99881100L, 7, 1001L, 1_000L)));
+        assertEquals(1, mockTelemetryDao.rows.size());
+    }
+
+    @Test
+    public void droppedMismatchFrameDoesNotPoisonDedupForTheCorrectUser() {
+        addSubject("subj-1001", 1001L, "КОМАНДИР");
+        register(99881100L, "subj-1001");
+
+        assertEquals(TelemetryRepository.FrameResult.DROPPED_MISMATCH,
+                insertBound(repository, frame(99881100L, 3, 1002L, 1_000L)));
+        assertEquals(TelemetryRepository.FrameResult.STORED,
+                insertBound(repository, frame(99881100L, 3, 1001L, 1_000L)));
+    }
+
+    @Test
+    public void storedFrameTouchesLastSeenButDroppedFrameDoesNot() {
+        addSubject("subj-1001", 1001L, "КОМАНДИР");
+        register(99881100L, "subj-1001");
+
+        insertBound(repository, frame(99881100L, 1, 1002L, 8_000L));
+        assertEquals(0L, repository.getDeviceBySerialSync("mesh-a", 99881100L).lastSeenMs);
+
+        insertBound(repository, frame(99881100L, 2, 1001L, 9_000L));
+        assertEquals(9_000L, repository.getDeviceBySerialSync("mesh-a", 99881100L).lastSeenMs);
+    }
+
+    @Test
+    public void setBindingPolicySwitchesBehaviourAtRuntime() {
+        assertFalse(repository.isDeviceBindingValid("mesh-a", 5L, 1L));
+        repository.setBindingPolicy(TelemetryRepository.BindingPolicy.LENIENT);
+        assertTrue(repository.isDeviceBindingValid("mesh-a", 5L, 1L));
+        repository.setBindingPolicy(null);
+        assertEquals("null возвращает безопасный режим", TelemetryRepository.BindingPolicy.STRICT,
+                repository.getBindingPolicy());
+        assertFalse(repository.isDeviceBindingValid("mesh-a", 5L, 1L));
+    }
+
+    @Test
+    public void strictWithoutDeviceTablesFailsClosedAndStrippedConstructorIsLenient() {
+        TelemetryRepository bareStrict = new TelemetryRepository(new MockTelemetryDao(), null, null, null, null, null,
+                new DirectExecutor(), TelemetryRepository.BindingPolicy.STRICT);
+        assertFalse("проверить нечем: STRICT не пропускает", bareStrict.isDeviceBindingValid("mesh-a", 1L, 1L));
+
+        TelemetryRepository stripped = new TelemetryRepository(new MockTelemetryDao(), new DirectExecutor());
+        assertEquals(TelemetryRepository.BindingPolicy.LENIENT, stripped.getBindingPolicy());
+        assertTrue(stripped.isDeviceBindingValid("mesh-a", 1L, 1L));
+    }
+
     private static class DirectExecutor extends AbstractExecutorService {
         @Override
         public void shutdown() {}
@@ -456,9 +569,14 @@ public class DeviceBindingValidationTest {
 
     private static class MockTelemetryDao implements TelemetryDao {
         final List<TelemetryEntity> rows = new ArrayList<>();
+        private final java.util.Set<String> keys = new java.util.HashSet<>();
 
+        /** Как настоящий DAO: первичный ключ (сеть, serial, sequence), повтор игнорируется и даёт -1. */
         @Override
         public long insert(TelemetryEntity record) {
+            if (!keys.add(TelemetryEntity.dedupKey(record.networkId, record.deviceSerial, record.sequence))) {
+                return -1L;
+            }
             rows.add(record);
             return rows.size();
         }
