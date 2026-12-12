@@ -12,6 +12,8 @@ import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
+import java.util.List;
 import java.util.regex.Pattern;
 
 import javax.crypto.Cipher;
@@ -21,8 +23,11 @@ import javax.crypto.spec.PBEKeySpec;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * Кодек кода подключения (enrollment): «MES1.» + Base64 (url-safe, без паддинга) от
- * {@code версия(1) | соль(16) | IV(12) | шифртекст + GCM-тег}.
+ * Кодек кода подключения (enrollment): «MES1.» или «MES2.» + Base64 (url-safe, без паддинга) от
+ * {@code версия(1) | соль(16) | IV(12) | шифртекст + GCM-тег}. Версия определяется префиксом и обязана совпасть
+ * с байтом версии (он идёт в AAD). MES2 = содержимое MES1 + {@code wipeToken(int64)} + состав подчинённых
+ * ({@link RosterCodec}); поля идут ПОСЛЕ nonce, так что начало содержимого у обеих версий одинаково. В MES1 эти
+ * поля обязаны быть пустыми.
  * <p>
  * Ключ шифрования: PBKDF2WithHmacSHA256 от секрета (120000 итераций, 256 бит), шифр AES-256-GCM,
  * заголовок (версия | соль | IV) идёт как AAD. Внутри шифртекста компактная бинарная
@@ -46,8 +51,12 @@ import javax.crypto.spec.SecretKeySpec;
  */
 public final class EnrollmentCodec {
 
+    /** Версия 1 (MES1): без токена стирания и состава. */
     public static final int VERSION = 1;
+    /** Версия 2 (MES2): с необязательными {@code wipeToken} и {@code roster}. */
+    public static final int VERSION_2 = 2;
     public static final String PREFIX = "MES1.";
+    public static final String PREFIX_V2 = "MES2.";
     /** Верхняя граница длины кода: больше не поместится в QR, а PBKDF2 на мусоре считать незачем. */
     public static final int MAX_CODE_CHARS = 4096;
     /** Срок жизни кода по умолчанию: 30 минут. Дольше держать код с сетевым ключом незачем. */
@@ -193,8 +202,12 @@ public final class EnrollmentCodec {
         if (key == null) {
             throw new EncodeException("Секрет должен состоять из 12 символов Base32 (A-Z, 2-7)");
         }
-        if (payload.getVersion() != VERSION) {
-            throw new EncodeException("Неподдерживаемая версия: " + payload.getVersion());
+        int version = payload.getVersion();
+        if (version != VERSION && version != VERSION_2) {
+            throw new EncodeException("Неподдерживаемая версия: " + version);
+        }
+        if (version == VERSION && (payload.getWipeToken() != 0 || !payload.getRoster().isEmpty())) {
+            throw new EncodeException("Токен стирания и состав возможны только в коде MES2");
         }
         if (payload.getNonce().length != EnrollmentPayload.NONCE_LENGTH) {
             throw new EncodeException("nonce должен быть 16 байт");
@@ -205,7 +218,7 @@ public final class EnrollmentCodec {
             if (PREFIX.length() + (rawLength * 4 + 2) / 3 > MAX_CODE_CHARS) {
                 throw new EncodeException("Код слишком велик");
             }
-            return seal(VERSION, plain, key, random);
+            return seal(version, plain, key, random);
         } finally {
             Arrays.fill(plain, (byte) 0);
         }
@@ -222,7 +235,8 @@ public final class EnrollmentCodec {
             return DecodeResult.failure(DecodeResult.Error.MALFORMED);
         }
         String text = code.trim();
-        if (!text.startsWith(PREFIX) || text.length() > MAX_CODE_CHARS) {
+        int prefixVersion = prefixVersion(text);
+        if (prefixVersion == 0 || text.length() > MAX_CODE_CHARS) {
             return DecodeResult.failure(DecodeResult.Error.MALFORMED);
         }
         byte[] raw;
@@ -234,8 +248,11 @@ public final class EnrollmentCodec {
         if (raw.length < HEADER_LENGTH + TAG_BYTES) {
             return DecodeResult.failure(DecodeResult.Error.MALFORMED);
         }
-        if ((raw[0] & 0xFF) != VERSION) {
-            return DecodeResult.failure(DecodeResult.Error.UNSUPPORTED_VERSION);
+        int rawVersion = raw[0] & 0xFF;
+        if (rawVersion != prefixVersion) {
+            // известная версия под чужим префиксом - склейка кода, неизвестная - чужой формат
+            boolean known = rawVersion == VERSION || rawVersion == VERSION_2;
+            return DecodeResult.failure(known ? DecodeResult.Error.MALFORMED : DecodeResult.Error.UNSUPPORTED_VERSION);
         }
         String key = normalizeSecret(secret);
         if (key == null) {
@@ -248,7 +265,7 @@ public final class EnrollmentCodec {
             return DecodeResult.failure(DecodeResult.Error.BAD_PIN_OR_TAMPERED);
         }
         try {
-            EnrollmentPayload payload = parse(plain, raw[0] & 0xFF);
+            EnrollmentPayload payload = parse(plain, rawVersion);
             DecodeResult.Error invalid = validateFields(payload);
             if (invalid != DecodeResult.Error.NONE) {
                 return DecodeResult.failure(invalid);
@@ -264,12 +281,25 @@ public final class EnrollmentCodec {
         }
     }
 
+    /** 1 для «MES1.», 2 для «MES2.», иначе 0. Длины префиксов одинаковы. */
+    private static int prefixVersion(String text) {
+        if (text.startsWith(PREFIX)) {
+            return VERSION;
+        }
+        return text.startsWith(PREFIX_V2) ? VERSION_2 : 0;
+    }
+
+    private static String prefixOf(int version) {
+        return version == VERSION_2 ? PREFIX_V2 : PREFIX;
+    }
+
     /**
      * Проверка значений полей (не срока). Общая для разбора кода и для построения
      * {@link EnrollmentRecord}.
      */
     static DecodeResult.Error validateFields(EnrollmentPayload p) {
-        if (p.getVersion() != VERSION) {
+        int version = p.getVersion();
+        if (version != VERSION && version != VERSION_2) {
             return DecodeResult.Error.UNSUPPORTED_VERSION;
         }
         boolean ok = p.getUserId() > 0
@@ -281,7 +311,17 @@ public final class EnrollmentCodec {
                 && p.getCaPem().length > 0
                 && p.getKey().length * 8 == p.getKeyAlgorithm().getKeySizeBits()
                 && p.getNonce().length == EnrollmentPayload.NONCE_LENGTH;
-        return ok ? DecodeResult.Error.NONE : DecodeResult.Error.BAD_FIELD;
+        if (!ok) {
+            return DecodeResult.Error.BAD_FIELD;
+        }
+        boolean v2Fields = p.getWipeToken() != 0 || !p.getRoster().isEmpty();
+        if (version == VERSION && v2Fields) {
+            return DecodeResult.Error.BAD_FIELD;
+        }
+        // состав у бойца бессмыслен: подчинённых у него нет
+        boolean rosterOk = RosterEntry.isValidRoster(p.getRoster())
+                && (p.getRoster().isEmpty() || p.getRole() == Role.COMMANDER);
+        return rosterOk ? DecodeResult.Error.NONE : DecodeResult.Error.BAD_FIELD;
     }
 
     // ---- сериализация ----
@@ -313,6 +353,10 @@ public final class EnrollmentCodec {
             writeBytes(out, p.getCaPem());
             out.writeLong(p.getNotAfterEpochSec());
             out.write(p.getNonce());
+            if (p.getVersion() == VERSION_2) {
+                out.writeLong(p.getWipeToken());
+                RosterCodec.write(out, p.getRoster());
+            }
         } catch (IOException e) {
             throw new IllegalStateException(e); // запись в память не падает
         }
@@ -354,6 +398,12 @@ public final class EnrollmentCodec {
             long notAfter = in.readLong();
             byte[] nonce = new byte[EnrollmentPayload.NONCE_LENGTH];
             in.readFully(nonce);
+            long wipeToken = 0L;
+            List<RosterEntry> roster = Collections.emptyList();
+            if (version == VERSION_2) {
+                wipeToken = in.readLong();
+                roster = RosterCodec.read(in);
+            }
             if (in.available() != 0) {
                 throw new Reject(DecodeResult.Error.MALFORMED);
             }
@@ -373,7 +423,11 @@ public final class EnrollmentCodec {
                     .caPem(caPem)
                     .notAfterEpochSec(notAfter)
                     .nonce(nonce)
+                    .wipeToken(wipeToken)
+                    .roster(roster)
                     .build();
+        } catch (RosterCodec.FormatException e) {
+            throw new Reject(e.error);
         } catch (IOException e) {
             throw new Reject(DecodeResult.Error.MALFORMED);
         }
@@ -410,7 +464,7 @@ public final class EnrollmentCodec {
             byte[] raw = new byte[HEADER_LENGTH + encrypted.length];
             System.arraycopy(header, 0, raw, 0, HEADER_LENGTH);
             System.arraycopy(encrypted, 0, raw, HEADER_LENGTH, encrypted.length);
-            return PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+            return prefixOf(version) + Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("AES-GCM/PBKDF2 недоступны", e);
         }

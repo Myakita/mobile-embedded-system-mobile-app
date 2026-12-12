@@ -6,8 +6,11 @@ import com.example.mobile_embedded_system.domain.orders.SequenceStore;
 import com.example.mobile_embedded_system.security.CryptoAlgorithm;
 import com.example.mobile_embedded_system.security.CryptoException;
 import com.example.mobile_embedded_system.security.NetworkKeyStore;
+import com.example.mobile_embedded_system.security.WipeSecretStore;
 
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 import java.util.function.LongSupplier;
 
@@ -59,16 +62,29 @@ public final class EnrollmentManager {
     private final NetworkKeyStore keys;
     private final SequenceStore sequences;
     private final LongSupplier clockMs;
+    /** null: токен стирания и состав из кода MES2 не сохраняются (стенд без хранилища, старые тесты). */
+    private final WipeSecretStore secrets;
+    private final EnrollmentWipeTokens wipeTokens;
 
     public EnrollmentManager(EnrollmentDao dao, NetworkKeyStore keys, SequenceStore sequences) {
         this(dao, keys, sequences, System::currentTimeMillis);
     }
 
     public EnrollmentManager(EnrollmentDao dao, NetworkKeyStore keys, SequenceStore sequences, LongSupplier clockMs) {
+        this(dao, keys, sequences, clockMs, null);
+    }
+
+    /**
+     * @param secrets хранилище токена стирания и отложенного состава из кода MES2; без него они не сохраняются
+     */
+    public EnrollmentManager(EnrollmentDao dao, NetworkKeyStore keys, SequenceStore sequences, LongSupplier clockMs,
+                             WipeSecretStore secrets) {
         this.dao = Objects.requireNonNull(dao, "dao");
         this.keys = Objects.requireNonNull(keys, "keys");
         this.sequences = Objects.requireNonNull(sequences, "sequences");
         this.clockMs = Objects.requireNonNull(clockMs, "clockMs");
+        this.secrets = secrets;
+        this.wipeTokens = secrets == null ? null : new EnrollmentWipeTokens(secrets);
     }
 
     /**
@@ -84,6 +100,10 @@ public final class EnrollmentManager {
      * счётчик не сбрасывается, он монотонен. При любом отказе до записи счётчики остаются прежними. Если
      * сбросить счётчики не удалось уже после записи строки, бросается {@link Failure#STORAGE}, а строка и
      * ключ остаются новыми (повтор {@code enroll} безопасен).
+     *
+     * <p>Код MES2: {@code wipeToken} записи сохраняется в защищённом хранилище (ноль убирает прежний токен: код без
+     * токена отменяет прежний), {@code roster} записи сохраняется как отложенный ({@link #pendingRoster}) до внесения
+     * в иерархию. Сбой этого шага даёт {@link Failure#STORAGE} так же, как сбой счётчиков.
      *
      * @throws EnrollmentException причина в {@link EnrollmentException#getFailure()}
      */
@@ -116,6 +136,12 @@ public final class EnrollmentManager {
             }
             if (existing != null && existing.getKeyId() != keyId) {
                 keys.removeKey(networkId, existing.getKeyId());
+            }
+            try {
+                storeWipeState(record);
+            } catch (CryptoException | RuntimeException e) {
+                throw new EnrollmentException(Failure.STORAGE,
+                        "Подключение сохранено, но токен стирания или состав не записаны", e);
             }
             // Только после успешного импорта и записи: отклонённое подключение счётчики не трогает.
             try {
@@ -153,6 +179,56 @@ public final class EnrollmentManager {
             keys.removeKey(existing.getNetworkId(), existing.getKeyId());
         }
         dao.clear();
+        if (secrets != null) {
+            // токен и состав принадлежат подключению; commanderWipeKey принадлежит телефону и остаётся
+            secrets.remove(WipeSecretStore.Slot.FIGHTER_TOKEN);
+            secrets.remove(WipeSecretStore.Slot.PENDING_ROSTER);
+        }
+    }
+
+    /**
+     * Состав подчинённых из последнего подключённого кода MES2, ещё не внесённый в иерархию (пусто, если нет или
+     * не читается). Применяет его {@link RosterApplier}, который после успеха зовёт {@link #clearPendingRoster()}.
+     */
+    public synchronized List<RosterEntry> pendingRoster() {
+        if (secrets == null) {
+            return Collections.emptyList();
+        }
+        byte[] data = null;
+        try {
+            data = secrets.get(WipeSecretStore.Slot.PENDING_ROSTER);
+            return data == null ? Collections.<RosterEntry>emptyList() : RosterCodec.fromBytes(data);
+        } catch (CryptoException e) {
+            return Collections.emptyList();
+        } finally {
+            if (data != null) {
+                Arrays.fill(data, (byte) 0);
+            }
+        }
+    }
+
+    public synchronized void clearPendingRoster() {
+        if (secrets != null) {
+            secrets.remove(WipeSecretStore.Slot.PENDING_ROSTER);
+        }
+    }
+
+    /** Токен стирания (0 убирает прежний) и отложенный состав (пустой убирает прежний) из записи подключения. */
+    private void storeWipeState(EnrollmentRecord record) throws CryptoException {
+        if (secrets == null) {
+            return;
+        }
+        wipeTokens.saveFighterToken(record.getWipeToken());
+        if (record.getRoster().isEmpty()) {
+            secrets.remove(WipeSecretStore.Slot.PENDING_ROSTER);
+        } else {
+            byte[] bytes = RosterCodec.toBytes(record.getRoster());
+            try {
+                secrets.put(WipeSecretStore.Slot.PENDING_ROSTER, bytes);
+            } finally {
+                Arrays.fill(bytes, (byte) 0);
+            }
+        }
     }
 
     /**

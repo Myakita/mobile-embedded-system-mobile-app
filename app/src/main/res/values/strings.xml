@@ -68,9 +68,9 @@
     <string name="biometric_title">Вход в приложение</string>
     <string name="biometric_subtitle">Подтвердите отпечатком, PIN-кодом или паролем телефона</string>
     <string name="enroll_title">ПОДКЛЮЧЕНИЕ К СЕТИ</string>
-    <string name="enroll_hint">Командир выдаёт код подключения и отдельно называет секрет из 12 символов. Введите оба. Роль и номер бойца придут вместе с кодом.</string>
+    <string name="enroll_hint">Командир выдаёт код подключения (текстом или QR) и отдельно называет секрет из 12 символов. Введите код или считайте QR, секрет введите вручную. Роль и номер бойца придут вместе с кодом.</string>
     <string name="enroll_code_label">КОД ПОДКЛЮЧЕНИЯ</string>
-    <string name="enroll_code_hint">MES1.…</string>
+    <string name="enroll_code_hint">MES2.… (или MES1.…)</string>
     <string name="enroll_secret_label">СЕКРЕТ (12 СИМВОЛОВ)</string>
     <string name="enroll_secret_hint">XXXX-XXXX-XXXX</string>
     <string name="enroll_submit">ПОДКЛЮЧИТЬСЯ</string>
@@ -88,7 +88,9 @@
     <string name="orders_title">ПРИКАЗЫ</string>
     <string name="orders_empty">Приказов пока нет.</string>
     <string name="orders_ack">ПРИНЯЛ</string>
-    <string name="orders_from_format">от бойца [%1$d]</string>
+    <string name="orders_reject">ОТКЛОНИТЬ</string>
+    <string name="orders_reject_failed">Не удалось отклонить приказ.</string>
+    <string name="orders_from_format">от командира [%1$d]</string>
     <string name="orders_target_format">Цель: %1$.5f, %2$.5f</string>
     <string name="orders_no_target">Координаты цели после перезапуска не хранятся</string>
     <string name="orders_ack_failed">Не удалось отметить приказ.</string>
@@ -101,4 +103,62 @@
     <string name="wipe_done">Данные стёрты.</string>
     <string name="wipe_partial">Стирание прошло не полностью: %1$s. Повторите.</string>
     <string name="map_no_broker">Брокер из подключения недоступен. MQTT не запущен.</string>
+
+    <!-- Подключение: сканирование QR -->
+    <string name="enroll_scan">СКАНИРОВАТЬ QR</string>
+    <string name="enroll_scan_prompt">Наведите камеру на QR с кодом подключения. Секрет вводится вручную.</string>
+    <string name="enroll_scan_no_camera">На этом устройстве нет камеры. Введите код вручную.</string>
+    <string name="enroll_scan_denied">Нет доступа к камере. Разрешите его в настройках телефона или введите код вручную.</string>
+    <string name="enroll_scan_not_code">В QR нет кода подключения. Введите код вручную.</string>
+    <string name="enroll_scan_filled">Код подставлен. Введите секрет, который командир назвал голосом.</string>
+
+    <!-- Экран «Устройства»: действия командира -->
+    <string name="devices_issue_code">ВЫПУСТИТЬ КОД</string>
+    <string name="devices_orders_journal">ЖУРНАЛ ПРИКАЗОВ</string>
+
+    <!-- Выпуск кода подключения -->
+    <string name="issue_title">── ВЫПУСК КОДА ПОДКЛЮЧЕНИЯ ──</string>
+    <string name="issue_hint">Код и секрет называйте получателю разными каналами: код можно переслать или показать QR, секрет только голосом. Код действует 30 минут.</string>
+    <string name="issue_user_id_label">НОМЕР БОЙЦА (userId)</string>
+    <string name="issue_user_id_hint">например 1002</string>
+    <string name="issue_serial_label">СЕРИЙНЫЙ № УСТРОЙСТВА</string>
+    <string name="issue_serial_hint">целое, например 99881101</string>
+    <string name="issue_role_label">РОЛЬ</string>
+    <string name="issue_role_fighter">БОЕЦ</string>
+    <string name="issue_role_commander">ПОДКОМАНДИР</string>
+    <string name="issue_role_commander_note">Подкомандир получает код без состава: его бойцов вы добавите сами.</string>
+    <string name="issue_path_label">ПУТЬ ВНУТРИ ВАШЕЙ ВЕТКИ (НЕОБЯЗАТЕЛЬНО)</string>
+    <string name="issue_path_hint">например SQ2 или SQ2/G1</string>
+    <string name="issue_submit">ВЫПУСТИТЬ</string>
+    <string name="issue_working">Выпускаю код…</string>
+    <string name="issue_err_not_commander">Выпускать коды может только командир.</string>
+    <string name="issue_err_user_id">Номер бойца: положительное целое число.</string>
+    <string name="issue_err_serial">Серийный №: целое число от 0 до 4294967295.</string>
+    <string name="issue_code_label">КОД ПОДКЛЮЧЕНИЯ</string>
+    <string name="issue_code_copy">КОПИРОВАТЬ КОД</string>
+    <string name="issue_code_copied">Код скопирован. Секрет отдельно: только голосом.</string>
+    <string name="issue_qr_description">QR-код подключения. Секрет в него не входит.</string>
+    <string name="issue_qr_too_big">Код слишком велик для QR. Передайте его текстом.</string>
+    <string name="issue_secret_label">СЕКРЕТ</string>
+    <string name="issue_secret_note">Назовите голосом, не пересылайте вместе с кодом.</string>
+    <string name="issue_register_pending">Вношу бойца в состав…</string>
+    <string name="issue_new">ВЫПУСТИТЬ ЕЩЁ</string>
+
+    <!-- Журнал приказов командира -->
+    <string name="journal_title">── ЖУРНАЛ ПРИКАЗОВ ──</string>
+    <string name="journal_hint">Подтверждение приходит от бойца только пока он внутри вашей ветки иерархии и подписан на неё: иначе приказ уйдёт, а ответа не будет.</string>
+    <string name="journal_empty">Приказов пока не отдавали.</string>
+    <string name="journal_row_target_format">БОЕЦ [%1$d]</string>
+    <string name="journal_row_serial_format">устройство № %1$d</string>
+    <string name="journal_row_serial_unknown">устройство неизвестно</string>
+    <string name="journal_row_time_format">отдан в %1$s</string>
+
+    <!-- Удалённое стирание -->
+    <string name="wipe_remote_action">СТЕРЕТЬ УДАЛЁННО</string>
+    <string name="wipe_remote_title_format">СТЕРЕТЬ УДАЛЁННО: %1$s</string>
+    <string name="wipe_remote_message">Приложение бойца потеряет подключение, ключи, телеметрию и приказы, а сам боец вернётся на экран подключения. Отменить нельзя. Сработает только на его устройстве, которому вы выдали код MES2.</string>
+    <string name="wipe_remote_hold">УДЕРЖИВАЙТЕ ДЛЯ СТИРАНИЯ</string>
+    <string name="wipe_remote_sent">СТИРАНИЕ ОТПРАВЛЕНО: %1$s. Итог смотрите в журнале приказов.</string>
+    <string name="wipe_remote_refused">СТИРАНИЕ НЕ ОТПРАВЛЕНО: %1$s</string>
+    <string name="wipe_remote_done">Данные стёрты по приказу командира.</string>
 </resources>

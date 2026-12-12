@@ -1,0 +1,310 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="?attr/appBg"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <TextView
+            style="@style/Text.Label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/issue_title"
+            android:textColor="?attr/appInk"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            style="@style/Text.Value"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/issue_hint"
+            android:textColor="?attr/appInk2"
+            android:textSize="12sp" />
+
+        <LinearLayout
+            android:id="@+id/blockIssueForm"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                style="@style/Text.Label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="@string/issue_user_id_label"
+                android:textSize="11sp" />
+
+            <EditText
+                android:id="@+id/editIssueUserId"
+                style="@style/Text.Value"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="?attr/appSurfaceSunk"
+                android:hint="@string/issue_user_id_hint"
+                android:importantForAutofill="no"
+                android:inputType="number"
+                android:maxLength="18"
+                android:padding="8dp"
+                android:textColor="?attr/appInk"
+                android:textColorHint="?attr/appInk3"
+                android:textSize="14sp" />
+
+            <TextView
+                style="@style/Text.Label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/issue_serial_label"
+                android:textSize="11sp" />
+
+            <EditText
+                android:id="@+id/editIssueSerial"
+                style="@style/Text.Value"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="?attr/appSurfaceSunk"
+                android:hint="@string/issue_serial_hint"
+                android:importantForAutofill="no"
+                android:inputType="number"
+                android:maxLength="10"
+                android:padding="8dp"
+                android:textColor="?attr/appInk"
+                android:textColorHint="?attr/appInk3"
+                android:textSize="14sp" />
+
+            <TextView
+                style="@style/Text.Label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/issue_role_label"
+                android:textSize="11sp" />
+
+            <RadioGroup
+                android:id="@+id/groupIssueRole"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:orientation="horizontal">
+
+                <RadioButton
+                    android:id="@+id/radioIssueFighter"
+                    style="@style/Text.Label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:checked="true"
+                    android:minHeight="44dp"
+                    android:text="@string/issue_role_fighter"
+                    android:textSize="12sp" />
+
+                <RadioButton
+                    android:id="@+id/radioIssueCommander"
+                    style="@style/Text.Label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="16dp"
+                    android:minHeight="44dp"
+                    android:text="@string/issue_role_commander"
+                    android:textSize="12sp" />
+            </RadioGroup>
+
+            <TextView
+                android:id="@+id/textIssueRoleNote"
+                style="@style/Text.Value"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/issue_role_commander_note"
+                android:textColor="?attr/appInk3"
+                android:textSize="11sp"
+                android:visibility="gone" />
+
+            <TextView
+                style="@style/Text.Label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/issue_path_label"
+                android:textSize="11sp" />
+
+            <EditText
+                android:id="@+id/editIssuePath"
+                style="@style/Text.Value"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="?attr/appSurfaceSunk"
+                android:hint="@string/issue_path_hint"
+                android:importantForAutofill="no"
+                android:inputType="textNoSuggestions"
+                android:maxLength="300"
+                android:padding="8dp"
+                android:singleLine="true"
+                android:textColor="?attr/appInk"
+                android:textColorHint="?attr/appInk3"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/btnIssueSubmit"
+                style="@style/Text.Label"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="16dp"
+                android:background="?attr/appInk"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="@string/issue_submit"
+                android:textColor="?attr/appSurface"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/textIssueStatus"
+            style="@style/Text.Value"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:textColor="?attr/appStatusCritical"
+            android:textSize="12sp"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/blockIssued"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                style="@style/Text.Label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="@string/issue_code_label"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/textIssuedCode"
+                style="@style/Text.Value"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="?attr/appSurfaceSunk"
+                android:padding="8dp"
+                android:textColor="?attr/appInk"
+                android:textIsSelectable="true"
+                android:textSize="10sp" />
+
+            <TextView
+                android:id="@+id/btnIssuedCopy"
+                style="@style/Text.Label"
+                android:layout_width="match_parent"
+                android:layout_height="40dp"
+                android:layout_marginTop="8dp"
+                android:background="?attr/appSurface"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="@string/issue_code_copy"
+                android:textColor="?attr/appInk"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <ImageView
+                android:id="@+id/imageIssuedQr"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:contentDescription="@string/issue_qr_description"
+                android:scaleType="center" />
+
+            <TextView
+                android:id="@+id/textIssuedQrNote"
+                style="@style/Text.Value"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/issue_qr_too_big"
+                android:textColor="?attr/appStatusWarning"
+                android:textSize="12sp"
+                android:visibility="gone" />
+
+            <TextView
+                style="@style/Text.Label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="@string/issue_secret_label"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/textIssuedSecret"
+                style="@style/Text.Value"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="?attr/appSurfaceSunk"
+                android:gravity="center"
+                android:paddingTop="16dp"
+                android:paddingBottom="16dp"
+                android:textColor="?attr/appInk"
+                android:textIsSelectable="false"
+                android:textSize="28sp"
+                android:textStyle="bold" />
+
+            <TextView
+                style="@style/Text.Value"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/issue_secret_note"
+                android:textColor="?attr/appStatusWarning"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/textIssuedExpiry"
+                style="@style/Text.Value"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:textColor="?attr/appInk"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/textIssuedRegister"
+                style="@style/Text.Value"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textColor="?attr/appInk2"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/btnIssueAnother"
+                style="@style/Text.Label"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="16dp"
+                android:background="?attr/appInk"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="@string/issue_new"
+                android:textColor="?attr/appSurface"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>

@@ -16,7 +16,12 @@ public class PrefsKeyBlobStore implements KeyBlobStore {
     private final SharedPreferences prefs;
 
     public PrefsKeyBlobStore(Context context) {
-        this.prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        this(context, PREFS_NAME);
+    }
+
+    /** Тот же формат в другом файле настроек (например, {@link WipeSecretStore#PREFS_NAME}). */
+    public PrefsKeyBlobStore(Context context, String prefsName) {
+        this.prefs = context.getApplicationContext().getSharedPreferences(prefsName, Context.MODE_PRIVATE);
     }
 
     /** Длина networkId в имени записи исключает совпадения вида ("a#1", 2) и ("a", ...). */

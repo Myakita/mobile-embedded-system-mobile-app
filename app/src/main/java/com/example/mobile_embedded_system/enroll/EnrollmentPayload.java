@@ -3,13 +3,19 @@ package com.example.mobile_embedded_system.enroll;
 import com.example.mobile_embedded_system.security.CryptoAlgorithm;
 
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 
 /**
  * Содержимое кода подключения (enrollment) до проверки. Неизменяемый носитель данных:
  * семантику (userId &gt; 0, длина ключа, срок и т.д.) проверяет {@link EnrollmentCodec} при разборе,
  * а валидное содержимое переходит в {@link EnrollmentRecord}.
+ * <p>
+ * Поля {@code wipeToken} и {@code roster} есть только в версии 2 (MES2): токен удалённого стирания бойца
+ * (0 = нет) и состав подчинённых командира (пусто = нет). В версии 1 они обязаны быть пустыми.
  */
 public final class EnrollmentPayload {
 
@@ -30,6 +36,8 @@ public final class EnrollmentPayload {
     private final byte[] caPem;
     private final long notAfterEpochSec;
     private final byte[] nonce;
+    private final long wipeToken;
+    private final List<RosterEntry> roster;
 
     private EnrollmentPayload(Builder b) {
         this.version = b.version;
@@ -47,6 +55,9 @@ public final class EnrollmentPayload {
         this.caPem = Objects.requireNonNull(b.caPem, "caPem").clone();
         this.notAfterEpochSec = b.notAfterEpochSec;
         this.nonce = Objects.requireNonNull(b.nonce, "nonce").clone();
+        this.wipeToken = b.wipeToken;
+        this.roster = b.roster == null ? Collections.<RosterEntry>emptyList()
+                : Collections.unmodifiableList(new ArrayList<>(b.roster));
     }
 
     public static Builder builder() {
@@ -120,6 +131,16 @@ public final class EnrollmentPayload {
         return nonce.clone();
     }
 
+    /** Токен удалённого стирания получателя кода (uint64); 0 - токена нет. Только MES2. */
+    public long getWipeToken() {
+        return wipeToken;
+    }
+
+    /** Состав подчинённых для командира (неизменяемый список, возможно пустой). Только MES2. */
+    public List<RosterEntry> getRoster() {
+        return roster;
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o) return true;
@@ -130,6 +151,8 @@ public final class EnrollmentPayload {
                 keyId == p.keyId &&
                 brokerPort == p.brokerPort &&
                 notAfterEpochSec == p.notAfterEpochSec &&
+                wipeToken == p.wipeToken &&
+                roster.equals(p.roster) &&
                 role == p.role &&
                 keyAlgorithm == p.keyAlgorithm &&
                 networkId.equals(p.networkId) &&
@@ -145,7 +168,7 @@ public final class EnrollmentPayload {
     @Override
     public int hashCode() {
         int result = Objects.hash(version, networkId, role, userId, serial, rootTopic, hierarchyPath,
-                keyId, keyAlgorithm, brokerHost, brokerPort, notAfterEpochSec);
+                keyId, keyAlgorithm, brokerHost, brokerPort, notAfterEpochSec, wipeToken, roster);
         result = 31 * result + Arrays.hashCode(key);
         result = 31 * result + Arrays.hashCode(caPem);
         result = 31 * result + Arrays.hashCode(nonce);
@@ -174,6 +197,8 @@ public final class EnrollmentPayload {
         private byte[] caPem;
         private long notAfterEpochSec;
         private byte[] nonce;
+        private long wipeToken;
+        private List<RosterEntry> roster;
 
         private Builder() {
         }
@@ -250,6 +275,18 @@ public final class EnrollmentPayload {
 
         public Builder nonce(byte[] v) {
             this.nonce = v;
+            return this;
+        }
+
+        /** Токен удалённого стирания (только MES2); 0 - нет. */
+        public Builder wipeToken(long v) {
+            this.wipeToken = v;
+            return this;
+        }
+
+        /** Состав подчинённых (только MES2); null - пусто. */
+        public Builder roster(List<RosterEntry> v) {
+            this.roster = v;
             return this;
         }
 

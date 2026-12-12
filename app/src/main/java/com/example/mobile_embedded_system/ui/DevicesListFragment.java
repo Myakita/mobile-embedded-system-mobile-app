@@ -24,6 +24,7 @@ import com.example.mobile_embedded_system.data.DeviceOpResult;
 import com.example.mobile_embedded_system.data.DeviceSerial;
 import com.example.mobile_embedded_system.data.local.DeviceEntity;
 import com.example.mobile_embedded_system.domain.HierarchyNode;
+import com.example.mobile_embedded_system.enroll.Permissions;
 import com.example.mobile_embedded_system.ui.widget.HoldToConfirmButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
@@ -84,6 +85,13 @@ public class DevicesListFragment extends Fragment {
         btnRegister.setOnClickListener(v -> showRegisterDialog());
         view.findViewById(R.id.btnSensorConfig).setOnClickListener(v -> openSensorConfig(-1L));
 
+        // Выпуск кодов и журнал приказов: только командиру (права проверяет и слой ViewModel).
+        View rowTools = view.findViewById(R.id.rowCommanderTools);
+        boolean commander = viewModel.isEnrolled() && Permissions.canIssueEnrollmentCodes(viewModel.getRole());
+        rowTools.setVisibility(commander ? View.VISIBLE : View.GONE);
+        view.findViewById(R.id.btnIssueCode).setOnClickListener(v -> navigateTo(R.id.issueCodeFragment));
+        view.findViewById(R.id.btnOrdersJournal).setOnClickListener(v -> navigateTo(R.id.ordersJournalFragment));
+
         viewModel.getDevices().observe(getViewLifecycleOwner(), this::showDevices);
         // Подписи бойцов зависят от иерархии, которая может догрузиться позже списка устройств.
         viewModel.getLoadedHierarchy().observe(getViewLifecycleOwner(), id -> adapter.notifyDataSetChanged());
@@ -96,6 +104,10 @@ public class DevicesListFragment extends Fragment {
         boolean empty = list.isEmpty();
         textEmpty.setVisibility(empty ? View.VISIBLE : View.GONE);
         recycler.setVisibility(empty ? View.GONE : View.VISIBLE);
+    }
+
+    private void navigateTo(int destinationId) {
+        NavHostFragment.findNavController(this).navigate(destinationId);
     }
 
     private void openSensorConfig(long serial) {

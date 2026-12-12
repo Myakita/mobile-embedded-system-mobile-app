@@ -27,11 +27,13 @@ public class PermissionsTest {
     }
 
     @Test
-    public void nobodyCanWipeRemotelyYet() {
-        for (Role role : Role.values()) {
-            assertFalse("wipe для " + role, Permissions.canWipeRemotely(role));
-        }
+    public void onlyCommanderCanWipeRemotelyAndIssueEnrollmentCodes() {
+        assertTrue(Permissions.canWipeRemotely(Role.COMMANDER));
+        assertTrue(Permissions.canIssueEnrollmentCodes(Role.COMMANDER));
+        assertFalse(Permissions.canWipeRemotely(Role.FIGHTER));
+        assertFalse(Permissions.canIssueEnrollmentCodes(Role.FIGHTER));
         assertFalse(Permissions.canWipeRemotely(null));
+        assertFalse(Permissions.canIssueEnrollmentCodes(null));
     }
 
     @Test

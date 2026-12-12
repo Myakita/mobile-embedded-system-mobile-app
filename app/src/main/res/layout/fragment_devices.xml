@@ -80,6 +80,49 @@
             android:textStyle="bold" />
     </LinearLayout>
 
+    <LinearLayout
+        android:id="@+id/rowCommanderTools"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="?attr/appBg"
+        android:orientation="horizontal"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
+        android:paddingBottom="8dp">
+
+        <TextView
+            android:id="@+id/btnIssueCode"
+            style="@style/Text.Label"
+            android:layout_width="0dp"
+            android:layout_height="40dp"
+            android:layout_marginEnd="4dp"
+            android:layout_weight="1"
+            android:background="?attr/appSurface"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="@string/devices_issue_code"
+            android:textColor="?attr/appInk"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnOrdersJournal"
+            style="@style/Text.Label"
+            android:layout_width="0dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="4dp"
+            android:layout_weight="1"
+            android:background="?attr/appSurface"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="@string/devices_orders_journal"
+            android:textColor="?attr/appInk"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
     <TextView
         android:id="@+id/textDevicesHint"
         style="@style/Text.Label"

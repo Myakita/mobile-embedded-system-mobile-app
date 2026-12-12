@@ -18,6 +18,20 @@ public class LMashPayload {
     public static final int CMD_CHECK_IN  = 1;
     public static final int CMD_HOLD      = 2;
     public static final int CMD_RETURN    = 3;
+    /** Удалённое стирание; токен лежит в latitudeE7 (младшие 32 бита) и longitudeE7 (старшие 32 бита). */
+    public static final int CMD_WIPE      = 4;
+
+    /** Бит flags: сообщение — ACK (подтверждение приказа), см. protocol/spec/lmash-v1.md. */
+    public static final int FLAG_ACK = 0x40;
+    /** Бит flags: ответ на CHECK_IN. С {@link #FLAG_ACK} в одном сообщении не используется. */
+    public static final int FLAG_CHECK_IN_RESPONSE = 0x80;
+
+    /** Результат ACK: человек принял приказ. */
+    public static final int ACK_ACCEPTED = 0;
+    /** Результат ACK: приказ отклонён (или токен стирания не подошёл). */
+    public static final int ACK_REJECTED = 1;
+    /** Результат ACK: кадр получен, решения человека ещё нет. */
+    public static final int ACK_RECEIVED = 2;
 
     private int version;
     private int messageType;
@@ -150,6 +164,88 @@ public class LMashPayload {
         payload.userId = userId;
         payload.destinationId = destinationId;
         return payload;
+    }
+
+    /**
+     * ACK устройства командиру (protocol/spec/lmash-v1.md, «Подтверждение приказа»): TELEMETRY с битом
+     * {@link #FLAG_ACK}, позиция не используется, в latitudeE7 лежит sequence подтверждаемой команды, в
+     * longitudeE7 результат.
+     *
+     * @param sequence         собственный счётчик отправителя
+     * @param ackerSerial      серийный номер отвечающего
+     * @param ackerUserId      userId отвечающего
+     * @param commanderUserId  userId источника команды (поле destinationId)
+     * @param ackedSequence    sequence подтверждаемой команды
+     * @param result           {@link #ACK_ACCEPTED}, {@link #ACK_REJECTED} или {@link #ACK_RECEIVED}
+     */
+    public static LMashPayload createAck(
+            long sequence,
+            long timestamp,
+            long ackerSerial,
+            long ackerUserId,
+            long commanderUserId,
+            long ackedSequence,
+            int result
+    ) {
+        LMashPayload payload = new LMashPayload();
+        payload.version = 1;
+        payload.messageType = MSG_TELEMETRY;
+        payload.commandType = CMD_NONE;
+        payload.flags = FLAG_ACK;
+        payload.ttl = 4;
+        payload.sequence = sequence;
+        payload.timestamp = timestamp;
+        payload.deviceSerial = ackerSerial;
+        payload.userId = ackerUserId;
+        payload.destinationId = commanderUserId;
+        payload.latitudeE7 = (int) (ackedSequence & 0xFFFFFFFFL);
+        payload.longitudeE7 = result;
+        return payload;
+    }
+
+    /**
+     * Приказ WIPE: токен получателя раскладывается в поля цели (младшие 32 бита в latitudeE7, старшие в
+     * longitudeE7), остальные поля телеметрии равны нулю.
+     */
+    public static LMashPayload createWipe(
+            long sequence,
+            long timestamp,
+            long deviceSerial,
+            long userId,
+            long destinationId,
+            long wipeToken
+    ) {
+        LMashPayload payload = createCommand(sequence, timestamp, deviceSerial, userId, destinationId, CMD_WIPE);
+        payload.latitudeE7 = (int) wipeToken;
+        payload.longitudeE7 = (int) (wipeToken >>> 32);
+        return payload;
+    }
+
+    /** Собирает 64-битный токен из полей latitudeE7 (младшие 32 бита) и longitudeE7 (старшие 32 бита). */
+    public static long wipeTokenOf(int latitudeE7, int longitudeE7) {
+        return ((long) longitudeE7 << 32) | (latitudeE7 & 0xFFFFFFFFL);
+    }
+
+    /** ACK: телеметрия с битом {@link #FLAG_ACK}. Кадр с обоими битами 0x40 и 0x80 не ACK (нарушение формата). */
+    public boolean isAck() {
+        return messageType == MSG_TELEMETRY
+                && (flags & FLAG_ACK) != 0
+                && (flags & FLAG_CHECK_IN_RESPONSE) == 0;
+    }
+
+    /** sequence подтверждаемой команды (беззнаковое 32-битное из latitudeE7). Осмысленно только для ACK. */
+    public long getAckedSequence() {
+        return latitudeE7 & 0xFFFFFFFFL;
+    }
+
+    /** Результат ACK (беззнаковое 32-битное из longitudeE7): {@link #ACK_ACCEPTED}, {@link #ACK_REJECTED}, {@link #ACK_RECEIVED}. */
+    public long getAckResult() {
+        return longitudeE7 & 0xFFFFFFFFL;
+    }
+
+    /** Токен WIPE из полей цели. Осмысленно только для команды {@link #CMD_WIPE}. */
+    public long getWipeToken() {
+        return wipeTokenOf(latitudeE7, longitudeE7);
     }
 
     public double getTemperatureCelsius() {

@@ -37,4 +37,20 @@ public interface CommandDao {
      */
     @Query("UPDATE commands SET status = :status WHERE id = :id")
     int updateStatus(String id, String status);
+
+    /**
+     * Меняет статус и причину ({@code fail_reason}, null очищает её). Правила переходов, как и у
+     * {@link #updateStatus}, соблюдает вызывающий.
+     * @return число изменённых строк
+     */
+    @Query("UPDATE commands SET status = :status, fail_reason = :reason WHERE id = :id")
+    int updateStatusWithReason(String id, String status, String reason);
+
+    /**
+     * Исходящие приказы сети с этим sequence (по нему ACK сопоставляется с приказом). Номер выдаёт общий
+     * счётчик сети, поэтому строка обычно одна; несколько адресатов одного номера не бывает, но вызывающий
+     * всё равно сверяет адресата.
+     */
+    @Query("SELECT * FROM commands WHERE network_id = :networkId AND direction = 'OUT' AND sequence = :sequence")
+    List<CommandEntity> getOutgoingBySequenceSync(String networkId, long sequence);
 }

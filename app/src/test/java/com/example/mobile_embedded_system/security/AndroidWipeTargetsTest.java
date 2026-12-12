@@ -148,6 +148,22 @@ public class AndroidWipeTargetsTest {
     }
 
     @Test
+    public void deleteKeys_makesWipeSecretsUnreadableBecauseTheyShareTheWrapperKey() throws Exception {
+        WipeSecretStore secrets = new WipeSecretStore(backend, new FakeKeyBackend.MemoryBlobStore());
+        secrets.put(WipeSecretStore.Slot.COMMANDER_KEY, new byte[32]);
+        assertTrue(secrets.has(WipeSecretStore.Slot.COMMANDER_KEY));
+
+        targets.deleteKeys();
+
+        try {
+            secrets.get(WipeSecretStore.Slot.COMMANDER_KEY);
+            fail("после уничтожения ключа-обёртки секрет не должен читаться");
+        } catch (CryptoException expected) {
+            assertEquals(CryptoErrorCode.UNKNOWN_KEY, expected.getErrorCode());
+        }
+    }
+
+    @Test
     public void deleteKeys_whenKeyStoreClearFails_passphraseIsStillDeleted_andErrorPropagates() throws Exception {
         passphrase.getOrCreate();
         NetworkKeyStore failing = new NetworkKeyStore(backend, blobs) {
@@ -173,24 +189,25 @@ public class AndroidWipeTargetsTest {
     public void clearPreferences_resetsKnownAndEveryExistingFile_andLeavesDirectoryEmpty() throws Exception {
         write(new File(ctx.prefsDir, "unit_monitor_prefs.xml"), "<map/>");
         write(new File(ctx.prefsDir, "mes_network_key_blobs.xml"), "<map/>");
+        write(new File(ctx.prefsDir, "mes_wipe_secrets.xml"), "<map/>");
         write(new File(ctx.prefsDir, "com.example_preferences.xml"), "<map/>");
         write(new File(ctx.prefsDir, "unit_monitor_prefs.xml.bak"), "<map/>");
 
         targets.clearPreferences();
 
         Set<String> expected = new HashSet<>(Arrays.asList(
-                "unit_monitor_prefs", "mes_network_key_blobs", "com.example_preferences"));
+                "unit_monitor_prefs", "mes_network_key_blobs", "mes_wipe_secrets", "com.example_preferences"));
         assertEquals(expected, new HashSet<>(targets.resetPrefs));
         assertTrue("каталог shared_prefs пуст, включая .bak", namesIn(ctx.prefsDir).isEmpty());
     }
 
     @Test
-    public void clearPreferences_withoutPrefsDirectory_stillResetsTheTwoKnownFiles() throws Exception {
+    public void clearPreferences_withoutPrefsDirectory_stillResetsTheKnownFiles() throws Exception {
         deleteTree(ctx.prefsDir);
 
         targets.clearPreferences();
 
-        assertEquals(new HashSet<>(Arrays.asList("unit_monitor_prefs", "mes_network_key_blobs")),
+        assertEquals(new HashSet<>(Arrays.asList("unit_monitor_prefs", "mes_network_key_blobs", "mes_wipe_secrets")),
                 new HashSet<>(targets.resetPrefs));
     }
 

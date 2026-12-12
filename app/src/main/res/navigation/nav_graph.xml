@@ -48,6 +48,18 @@
         tools:layout="@layout/fragment_devices" />
 
     <fragment
+        android:id="@+id/issueCodeFragment"
+        android:name="com.example.mobile_embedded_system.ui.IssueCodeFragment"
+        android:label="Выпуск кода"
+        tools:layout="@layout/fragment_issue_code" />
+
+    <fragment
+        android:id="@+id/ordersJournalFragment"
+        android:name="com.example.mobile_embedded_system.ui.OrdersJournalFragment"
+        android:label="Журнал приказов"
+        tools:layout="@layout/fragment_orders_journal" />
+
+    <fragment
         android:id="@+id/deviceConfigFragment"
         android:name="com.example.mobile_embedded_system.ui.DeviceConfigFragment"
         android:label="Настройка устройства"

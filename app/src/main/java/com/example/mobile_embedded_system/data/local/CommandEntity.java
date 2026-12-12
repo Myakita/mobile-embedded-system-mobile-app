@@ -1,6 +1,7 @@
 package com.example.mobile_embedded_system.data.local;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.room.ColumnInfo;
 import androidx.room.Entity;
 import androidx.room.PrimaryKey;
@@ -49,6 +50,14 @@ public class CommandEntity {
     @NonNull
     @ColumnInfo(name = "direction")
     public String direction = DIRECTION_OUT;
+
+    /**
+     * Причина FAILED («нет ответа», «нет решения бойца») для журнала командира; у остальных статусов null.
+     * Колонка появилась в версии 10, у прежних строк пусто.
+     */
+    @Nullable
+    @ColumnInfo(name = "fail_reason")
+    public String failReason;
 
     public static final String DIRECTION_OUT = "OUT";
     public static final String DIRECTION_IN = "IN";

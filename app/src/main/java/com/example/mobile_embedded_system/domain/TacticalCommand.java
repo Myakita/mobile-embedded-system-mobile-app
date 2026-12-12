@@ -11,6 +11,7 @@ public class TacticalCommand {
     public static final String CMD_CHECK_IN = "CHECK_IN";
     public static final String CMD_HOLD = "HOLD";
     public static final String CMD_RETURN = "RETURN";
+    public static final String CMD_WIPE = "WIPE";
 
     private final String command;
     private final int commandType;
@@ -19,12 +20,20 @@ public class TacticalCommand {
     private final double latitude;
     private final double longitude;
     private final long timestampMs;
+    /** Токен удалённого стирания; значим только у {@link #CMD_WIPE}, у остальных приказов 0. */
+    private final long wipeToken;
 
     public TacticalCommand(long targetUserId, String waypointCallsign, double latitude, double longitude) {
         this(targetUserId, LMashPayload.CMD_HOLD, CMD_ASSIGN_TARGET, waypointCallsign, latitude, longitude);
     }
 
     public TacticalCommand(long targetUserId, int commandType, String command, String waypointCallsign, double latitude, double longitude) {
+        this(targetUserId, commandType, command, waypointCallsign, latitude, longitude, 0L);
+    }
+
+    private TacticalCommand(long targetUserId, int commandType, String command, String waypointCallsign,
+                            double latitude, double longitude, long wipeToken) {
+        this.wipeToken = wipeToken;
         this.targetUserId = targetUserId;
         this.commandType = commandType;
         this.command = command;
@@ -44,6 +53,14 @@ public class TacticalCommand {
 
     public static TacticalCommand createReturn(long targetUserId) {
         return new TacticalCommand(targetUserId, LMashPayload.CMD_RETURN, CMD_RETURN, "RETURN", 0.0, 0.0);
+    }
+
+    /**
+     * Приказ «стереть данные удалённо». Токен выдан бойцу при подключении и известен командиру
+     * ({@code WipeTokens.tokenFor}); по проводу он лежит в полях цели кадра (protocol/spec/lmash-v1.md).
+     */
+    public static TacticalCommand createWipe(long targetUserId, long wipeToken) {
+        return new TacticalCommand(targetUserId, LMashPayload.CMD_WIPE, CMD_WIPE, "WIPE", 0.0, 0.0, wipeToken);
     }
 
     public String getCommand() {
@@ -70,6 +87,11 @@ public class TacticalCommand {
         return longitude;
     }
 
+    /** Токен WIPE; 0 у приказов других типов. */
+    public long getWipeToken() {
+        return wipeToken;
+    }
+
     public long getTimestampMs() {
         return timestampMs;
     }
@@ -89,8 +111,14 @@ public class TacticalCommand {
                         targetUserId,
                         commandType
                 );
-        payload.setLatitudeE7((int) (latitude * 1e7));
-        payload.setLongitudeE7((int) (longitude * 1e7));
+        if (commandType == LMashPayload.CMD_WIPE) {
+            // в полях цели лежит токен, а не координаты
+            payload.setLatitudeE7((int) wipeToken);
+            payload.setLongitudeE7((int) (wipeToken >>> 32));
+        } else {
+            payload.setLatitudeE7((int) (latitude * 1e7));
+            payload.setLongitudeE7((int) (longitude * 1e7));
+        }
         return payload;
     }
 

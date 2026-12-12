@@ -23,6 +23,9 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.example.mobile_embedded_system.R;
 import com.example.mobile_embedded_system.data.local.TelemetryEntity;
 import com.example.mobile_embedded_system.domain.TacticalStatusEvaluator;
+import com.example.mobile_embedded_system.enroll.Permissions;
+import com.example.mobile_embedded_system.ui.widget.HoldToConfirmButton;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -116,14 +119,17 @@ public class UsersFragment extends Fragment {
     }
 
     private void showCommandSelectionDialog(UsersAdapter.UserItem userItem) {
-        String[] commands = {
-            UiText.commandLabel("CHECK_IN"),
-            UiText.commandLabel("HOLD"),
-            UiText.commandLabel("RETURN")
-        };
+        final boolean canWipe = viewModel.isEnrolled() && Permissions.canWipeRemotely(viewModel.getRole());
+        List<String> commands = new ArrayList<>();
+        commands.add(UiText.commandLabel("CHECK_IN"));
+        commands.add(UiText.commandLabel("HOLD"));
+        commands.add(UiText.commandLabel("RETURN"));
+        if (canWipe) {
+            commands.add(getString(R.string.wipe_remote_action));
+        }
         new androidx.appcompat.app.AlertDialog.Builder(requireContext())
             .setTitle("ПРИКАЗ -> " + userItem.callsign)
-            .setItems(commands, (dialog, which) -> {
+            .setItems(commands.toArray(new String[0]), (dialog, which) -> {
                 String cmdName;
                 TelemetryViewModel.DispatchCallback done;
                 switch (which) {
@@ -145,12 +151,52 @@ public class UsersFragment extends Fragment {
                         final TelemetryViewModel.DispatchCallback cbReturn = done;
                         OrderAuth.confirm(requireContext(), () -> viewModel.dispatchReturnCommand(userItem.userId, cbReturn));
                         break;
+                    case 3:
+                        if (canWipe) {
+                            showRemoteWipeDialog(userItem);
+                        }
+                        break;
                     default:
                         return;
                 }
             })
             .setNegativeButton("ОТМЕНА", null)
             .show();
+    }
+
+    /**
+     * Удалённое стирание бойца: отдельное окно с удержанием кнопки, затем свежая аутентификация владельца
+     * ({@code OrderAuth}) и только после неё отправка. Отправка и итог: тост «СТИРАНИЕ ОТПРАВЛЕНО» или причина отказа.
+     */
+    private void showRemoteWipeDialog(UsersAdapter.UserItem userItem) {
+        View form = LayoutInflater.from(requireContext()).inflate(R.layout.dialog_remote_wipe, null);
+        HoldToConfirmButton hold = form.findViewById(R.id.holdRemoteWipe);
+        // Красное оформление: кнопка необратимого приказа не должна быть похожа на остальные.
+        hold.setBackgroundColor(resolveColor(R.attr.appEmergencyBg));
+        hold.setTextColor(resolveColor(R.attr.appEmergencyText));
+        androidx.appcompat.app.AlertDialog dialog = new MaterialAlertDialogBuilder(requireContext())
+                .setTitle(getString(R.string.wipe_remote_title_format, userItem.callsign))
+                .setView(form)
+                .setNegativeButton("ОТМЕНА", null)
+                .create();
+        hold.setOnConfirmedListener(button -> {
+            button.setEnabled(false);
+            dialog.dismiss();
+            final TelemetryViewModel.DispatchCallback cbWipe = result -> onWipeResult(result, userItem.callsign);
+            OrderAuth.confirm(requireContext(), () -> viewModel.dispatchWipeCommand(userItem.userId, cbWipe));
+        });
+        dialog.show();
+    }
+
+    private void onWipeResult(TelemetryViewModel.DispatchResult result, String callsign) {
+        if (!isAdded()) {
+            return;
+        }
+        if (result.accepted) {
+            Toast.makeText(requireContext(), getString(R.string.wipe_remote_sent, callsign), Toast.LENGTH_LONG).show();
+        } else {
+            Toast.makeText(requireContext(), getString(R.string.wipe_remote_refused, result.reason), Toast.LENGTH_LONG).show();
+        }
     }
 
     private void onOrderResult(TelemetryViewModel.DispatchResult result, String cmdName, String callsign) {

@@ -5,11 +5,13 @@ import android.os.Bundle;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.lifecycle.ViewModelProvider;
 import androidx.navigation.NavController;
 import androidx.navigation.NavDestination;
 import androidx.navigation.NavOptions;
@@ -28,6 +30,7 @@ import com.example.mobile_embedded_system.security.KeyBackend;
 import com.example.mobile_embedded_system.security.NetworkKeyStore;
 import com.example.mobile_embedded_system.security.PrefsKeyBlobStore;
 import com.example.mobile_embedded_system.security.WipeManager;
+import com.example.mobile_embedded_system.ui.TelemetryViewModel;
 import com.example.mobile_embedded_system.ui.ThemeManager;
 import com.google.android.material.bottomnavigation.BottomNavigationView;
 
@@ -56,6 +59,8 @@ public class MainActivity extends AppCompatActivity {
     private boolean warm;
     private boolean warming;
     private int shownMenuRes = R.menu.bottom_nav_menu;
+    /** ViewModel, на события которой уже подписаны (удалённое стирание, состав из кода): повторно не подписываемся. */
+    private TelemetryViewModel observedViewModel;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -226,6 +231,7 @@ public class MainActivity extends AppCompatActivity {
             goTo(R.id.enrollmentFragment);
         } else {
             configureNavigationFor(record.getRole());
+            observeOrderEvents();
             bottomNav.setVisibility(View.VISIBLE);
             NavDestination current = navController.getCurrentDestination();
             if (current == null || current.getId() == R.id.gateFragment || current.getId() == R.id.enrollmentFragment) {
@@ -233,6 +239,35 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         hideGate();
+    }
+
+    /**
+     * События ViewModel, которые не принадлежат ни одному экрану. Боец: данные стёрты по приказу командира
+     * (то же, что после «Стереть всё»: назад к подключению). Командир: итог внесения состава из кода MES2.
+     * ViewModel создаётся только после подключения, поэтому подписка здесь, а не в onCreate.
+     */
+    private void observeOrderEvents() {
+        TelemetryViewModel viewModel = new ViewModelProvider(this).get(TelemetryViewModel.class);
+        if (viewModel == observedViewModel) {
+            return;
+        }
+        observedViewModel = viewModel;
+        viewModel.getRemoteWipeDone().observe(this, report -> {
+            if (report == null) {
+                return;
+            }
+            String message = getString(R.string.wipe_remote_done);
+            if (!report.allOk()) {
+                message += " " + getString(R.string.wipe_partial, String.valueOf(report.failedSteps()));
+            }
+            Toast.makeText(getApplicationContext(), message, Toast.LENGTH_LONG).show();
+            onWiped();
+        });
+        viewModel.getRosterApplied().observe(this, line -> {
+            if (line != null) {
+                Toast.makeText(getApplicationContext(), line, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     /** Вызывается экраном подключения после успешного enrollment. */

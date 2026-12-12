@@ -133,6 +133,26 @@ public class CommandStatusUpdateTest {
             c.status = status;
             return 1;
         }
+
+        @Override
+        public int updateStatusWithReason(String id, String status, String reason) {
+            updateCalls++;
+            CommandEntity c = rows.get(id);
+            if (c == null) return 0;
+            c.status = status;
+            c.failReason = reason;
+            return 1;
+        }
+
+        @Override
+        public List<CommandEntity> getOutgoingBySequenceSync(String networkId, long sequence) {
+            List<CommandEntity> out = new ArrayList<>();
+            for (CommandEntity c : rows.values()) {
+                if (CommandEntity.DIRECTION_OUT.equals(c.direction) && c.sequence == sequence
+                        && networkId.equals(c.networkId)) out.add(c);
+            }
+            return out;
+        }
     }
 
     private static class NoopTelemetryDao implements TelemetryDao {

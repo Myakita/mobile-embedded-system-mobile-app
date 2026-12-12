@@ -9,6 +9,11 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Уведомления (Android 13+ запрашивает разрешение в рантайме) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Считывание QR кода подключения камерой (экран подключения); без камеры код вводится вручную -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
 
     <application
         android:name=".UnitMonitorApp"
@@ -30,6 +35,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Сканер QR из zxing-android-embedded: в манифесте библиотеки он заперт в альбомной ориентации -->
+        <activity
+            android:name="com.journeyapps.barcodescanner.CaptureActivity"
+            android:screenOrientation="fullSensor"
+            tools:replace="android:screenOrientation" />
         <meta-data
             android:name="preloaded_fonts"
             android:resource="@array/preloaded_fonts" />

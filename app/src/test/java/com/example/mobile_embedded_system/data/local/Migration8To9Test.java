@@ -51,10 +51,10 @@ public class Migration8To9Test {
     }
 
     @Test
-    public void migrationDeclaresVersions8To9AndCurrentVersionIs9() {
+    public void migrationDeclaresVersions8To9AndIsPartOfTheChain() {
         assertEquals(8, AppDatabase.ENROLLMENT_AND_SEQUENCES.startVersion);
         assertEquals(9, AppDatabase.ENROLLMENT_AND_SEQUENCES.endVersion);
-        assertEquals(9, AppDatabase.VERSION);
+        assertTrue("версия БД не ниже 9", AppDatabase.VERSION >= 9);
         assertTrue(Arrays.asList(AppDatabase.MIGRATIONS).contains(AppDatabase.ENROLLMENT_AND_SEQUENCES));
     }
 
@@ -160,6 +160,8 @@ public class Migration8To9Test {
     public void commandsColumnsMatchEntityFieldCount() throws Exception {
         try (Connection conn = openV8Database()) {
             migrate(conn);
+            // сущность уже на версии 10: колонку причины добавляет следующая миграция цепочки
+            AppDatabase.COMMAND_FAIL_REASON.migrate(JdbcTestSupport.asSupportDb(conn));
 
             Map<String, String[]> cols = JdbcTestSupport.columns(conn, "commands");
             assertEquals(JdbcTestSupport.persistedFieldCount(CommandEntity.class), cols.size());

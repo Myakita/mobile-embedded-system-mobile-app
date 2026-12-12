@@ -88,4 +88,8 @@ dependencies {
     // (2.4.0 — та же версия, что у Room 2.6.1).
     implementation("net.zetetic:sqlcipher-android:4.6.1@aar")
     implementation("androidx.sqlite:sqlite:2.4.0")
+    // QR кода подключения: показ (core) и считывание камерой на экране подключения (embedded).
+    // minSdk 26: desugaring для zxing core 3.5.x не нужен.
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0") { isTransitive = false }
 }

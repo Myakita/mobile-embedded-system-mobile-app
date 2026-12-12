@@ -398,10 +398,12 @@ public class MqttTransportManagerCommandTest {
         assertEquals(42L, out.sequence);
         assertEquals("ключ нумерации записан до отправки", 42L, sequenceStore.lastOutbound(NET));
         assertEquals("конверт: 1 + 8 + (1 + 12 + 54 + 16)", 92, out.payload.length);
-        assertEquals(0x01, out.payload[0]);
+        assertEquals("MQTT-команда шифруется с AAD, привязанным к топику", 0x03, out.payload[0]);
         assertEquals(KEY_ID, ByteBuffer.wrap(out.payload, 1, 8).order(ByteOrder.LITTLE_ENDIAN).getLong());
 
-        byte[] plain = keys.decrypt(NET, KEY_ID, Arrays.copyOfRange(out.payload, 9, out.payload.length), NO_AAD);
+        byte[] plain = EnvelopeAad.open(keys, NET, out.payload, out.topic);
+        assertThrows("без топика (пустой AAD) расшифровать нельзя", CryptoException.class,
+                () -> keys.decrypt(NET, KEY_ID, Arrays.copyOfRange(out.payload, 9, out.payload.length), NO_AAD));
         LMashPayload decoded = LMashPayload.fromBytes(plain);
         assertTrue(decoded.isCommand());
         assertEquals(LMashPayload.CMD_HOLD, decoded.getCommandType());
@@ -493,6 +495,320 @@ public class MqttTransportManagerCommandTest {
 
         assertFalse(commander.publishCommand(TacticalCommand.createHold(1002L, 1.0, 2.0), COMMANDER, OWN_SERIAL));
         assertEquals("без связи номер не расходуется", 0L, sequenceStore.lastOutbound(NET));
+    }
+
+    /** Боец на настоящих часах: приказы, собранные prepareCommand, несут текущую метку времени. */
+    private MqttTransportManager realClockFighter() {
+        MqttTransportManager manager = new MqttTransportManager(lenientRepository(), keys);
+        manager.setOwnSerial(OWN_SERIAL);
+        manager.setCommandListener(received::add);
+        manager.setReplayGuard(new ReplayGuard(new MapSequenceStore(), System::currentTimeMillis));
+        return manager;
+    }
+
+    @Test
+    public void commandRedirectedToAnotherTopicFailsAuthenticationAndIsNotDelivered() throws Exception {
+        MqttTransportManager commander = new MqttTransportManager(lenientRepository(), keys,
+                new CommandSequencer(new MapSequenceStore()));
+        commander.setCommandKeyId(KEY_ID);
+        MqttTransportManager fighter = realClockFighter();
+        MqttTransportManager.OutboundCommand out = commander.prepareCommand(
+                TacticalCommand.createHold(1002L, 55.0, 37.0), COMMANDER, OWN_SERIAL);
+
+        fighter.processIncomingMessage(
+                MqttTopicBuilder.buildCommandPublishTopic("mesh-a", "7F10/21A0", OWN_SERIAL + 1, COMMANDER), out.payload);
+        fighter.processIncomingMessage(
+                MqttTopicBuilder.buildTelemetryPublishTopic("mesh-a", "7F10/21A0", OWN_SERIAL, COMMANDER), out.payload);
+
+        assertTrue(received.isEmpty());
+        assertEquals("обе подмены топика: тег не сошёлся", 2, fighter.getDiagnosticsModel().getDecryptionErrorsCount());
+
+        fighter.processIncomingMessage(out.topic, out.payload);
+        assertEquals("в настоящий топик кадр доходит", 1, received.size());
+    }
+
+    @Test
+    public void commandSealedWithEmptyAadByAnOlderSenderIsStillAccepted() throws Exception {
+        MqttTransportManager fighter = fighter(lenientRepository(), sequenceStore);
+
+        fighter.processIncomingMessage("mesh-a/7F10/command/to/0000000019AA0221/from/00000000000003E9",
+                encrypted(command(3L, NOW_SEC, COMMANDER, OWN_SERIAL, LMashPayload.CMD_HOLD)));
+
+        assertEquals(1, received.size());
+    }
+
+    // ---- ACK: отправка ----------------------------------------------------------------------------
+
+    private static final long FIGHTER_USER = 2000L;
+
+    private MqttTransportManager ackSender() {
+        MqttTransportManager fighter = new MqttTransportManager(lenientRepository(), keys,
+                new CommandSequencer(new MapSequenceStore()));
+        fighter.setOwnSerial(OWN_SERIAL);
+        fighter.setCommandKeyId(KEY_ID);
+        return fighter;
+    }
+
+    @Test
+    public void preparedAckIsATelemetryFrameToTheCommanderEncryptedWithTheBoundAad() throws Exception {
+        MqttTransportManager fighter = ackSender();
+
+        MqttTransportManager.OutboundCommand out = fighter.prepareAck(COMMANDER, 102L, LMashPayload.ACK_RECEIVED, FIGHTER_USER);
+
+        assertEquals("mesh-a/7F10/21A0/telemetry/to/00000000000003E9/from/0000000019AA0221", out.topic);
+        assertEquals(1L, out.sequence);
+        assertEquals(0x03, out.payload[0]);
+        LMashPayload ack = LMashPayload.fromBytes(EnvelopeAad.open(keys, NET, out.payload, out.topic));
+        assertTrue(ack.isAck());
+        assertEquals(LMashPayload.MSG_TELEMETRY, ack.getMessageType());
+        assertEquals(LMashPayload.CMD_NONE, ack.getCommandType());
+        assertEquals(OWN_SERIAL, ack.getDeviceSerial());
+        assertEquals(FIGHTER_USER, ack.getUserId());
+        assertEquals(COMMANDER, ack.getDestinationId());
+        assertEquals(102L, ack.getAckedSequence());
+        assertEquals(LMashPayload.ACK_RECEIVED, ack.getAckResult());
+        assertEquals("sequence ACK — собственный счётчик", 1L, ack.getSequence());
+        assertEquals(0, ack.getPositionQuality());
+        assertEquals(4, ack.getTtl());
+    }
+
+    @Test
+    public void ackSequencesComeFromTheSharedSequencerAndAreNotReused() throws Exception {
+        CommandSequencer shared = new CommandSequencer(sequenceStore);
+        MqttTransportManager fighter = new MqttTransportManager(lenientRepository(), keys, shared);
+        fighter.setOwnSerial(OWN_SERIAL);
+        fighter.setCommandKeyId(KEY_ID);
+
+        long first = fighter.prepareAck(COMMANDER, 5L, LMashPayload.ACK_RECEIVED, FIGHTER_USER).sequence;
+        long second = fighter.prepareAck(COMMANDER, 5L, LMashPayload.ACK_ACCEPTED, FIGHTER_USER).sequence;
+
+        assertEquals(1L, first);
+        assertEquals(2L, second);
+        assertEquals("общий счётчик записан", 2L, sequenceStore.lastOutbound(NET));
+    }
+
+    @Test
+    public void ackIsRefusedWithoutOwnSerialKeyIdCommanderOrAKnownResultAndBurnsNoSequence() {
+        MqttTransportManager noSerial = new MqttTransportManager(lenientRepository(), keys,
+                new CommandSequencer(sequenceStore));
+        noSerial.setCommandKeyId(KEY_ID);
+        assertThrows(IllegalArgumentException.class,
+                () -> noSerial.prepareAck(COMMANDER, 1L, LMashPayload.ACK_ACCEPTED, FIGHTER_USER));
+
+        MqttTransportManager noKey = new MqttTransportManager(lenientRepository(), keys,
+                new CommandSequencer(sequenceStore));
+        noKey.setOwnSerial(OWN_SERIAL);
+        CryptoException e = assertThrows(CryptoException.class,
+                () -> noKey.prepareAck(COMMANDER, 1L, LMashPayload.ACK_ACCEPTED, FIGHTER_USER));
+        assertEquals(CryptoErrorCode.UNKNOWN_KEY, e.getErrorCode());
+
+        MqttTransportManager sender = new MqttTransportManager(lenientRepository(), keys,
+                new CommandSequencer(sequenceStore));
+        sender.setOwnSerial(OWN_SERIAL);
+        sender.setCommandKeyId(KEY_ID);
+        assertThrows(IllegalArgumentException.class,
+                () -> sender.prepareAck(0L, 1L, LMashPayload.ACK_ACCEPTED, FIGHTER_USER));
+        assertThrows(IllegalArgumentException.class, () -> sender.prepareAck(COMMANDER, 1L, 7, FIGHTER_USER));
+
+        assertEquals("ни одна неудачная попытка не расходует номер", 0L, sequenceStore.lastOutbound(NET));
+    }
+
+    @Test
+    public void publishAckReturnsFalseWhenNotConnectedAndForANullCommand() {
+        MqttTransportManager fighter = ackSender();
+        IncomingCommand command = new IncomingCommand(NET, COMMANDER, COMMANDER, OWN_SERIAL,
+                LMashPayload.CMD_HOLD, 0, 0, 42L, NOW_SEC);
+
+        assertFalse(fighter.publishAck(command, LMashPayload.ACK_RECEIVED, FIGHTER_USER));
+        assertFalse(fighter.publishAck(COMMANDER, 42L, LMashPayload.ACK_ACCEPTED, FIGHTER_USER));
+        assertFalse(fighter.publishAck(null, LMashPayload.ACK_RECEIVED, FIGHTER_USER));
+    }
+
+    // ---- ACK: приём ---------------------------------------------------------------------------------
+
+    private final List<MqttTransportManager.IncomingAck> acks = new ArrayList<>();
+
+    private MqttTransportManager commanderReceiving(TelemetryRepository repository) {
+        MqttTransportManager commander = new MqttTransportManager(repository, keys);
+        commander.setAckListener(acks::add);
+        return commander;
+    }
+
+    private MqttTransportManager.OutboundCommand ackFrom(long ackedSequence, int result) throws Exception {
+        return ackSender().prepareAck(COMMANDER, ackedSequence, result, FIGHTER_USER);
+    }
+
+    @Test
+    public void ackFromTheFighterReachesTheCommanderListenerAndIsNotTelemetry() throws Exception {
+        MockTelemetryDao rows = new MockTelemetryDao();
+        MqttTransportManager commander = commanderReceiving(new TelemetryRepository(rows, new DirectExecutor()));
+        MqttTransportManager.OutboundCommand out = ackFrom(102L, LMashPayload.ACK_ACCEPTED);
+
+        commander.processIncomingMessage(out.topic, out.payload);
+
+        assertEquals(1, acks.size());
+        MqttTransportManager.IncomingAck ack = acks.get(0);
+        assertEquals(NET, ack.getNetworkId());
+        assertEquals(OWN_SERIAL, ack.getFromSerial());
+        assertEquals(FIGHTER_USER, ack.getFromUserId());
+        assertEquals(COMMANDER, ack.getDestinationId());
+        assertEquals(102L, ack.getAckedSequence());
+        assertEquals(LMashPayload.ACK_ACCEPTED, ack.getResult());
+        assertTrue(ack.getTimestampSec() > 0);
+        assertEquals("ACK не пишется в БД телеметрии", 0, rows.rows.size());
+        assertEquals("ACK не считается телеметрией", 0, commander.getDiagnosticsModel().getTelemetryPacketsCount());
+        assertEquals(1, commander.getAcksReceived());
+    }
+
+    @Test
+    public void duplicateAckIsDroppedByTheSerialAndSequenceKey() throws Exception {
+        MqttTransportManager commander = commanderReceiving(lenientRepository());
+        MqttTransportManager.OutboundCommand out = ackFrom(102L, LMashPayload.ACK_RECEIVED);
+
+        commander.processIncomingMessage(out.topic, out.payload);
+        commander.processIncomingMessage(out.topic, out.payload);
+
+        assertEquals(1, acks.size());
+        assertEquals(1, commander.getDiagnosticsModel().getDuplicatesDroppedCount());
+    }
+
+    @Test
+    public void ackDoesNotPoisonTheTelemetryDedupOfTheSameSerialAndSequence() throws Exception {
+        MockTelemetryDao rows = new MockTelemetryDao();
+        MqttTransportManager commander = commanderReceiving(new TelemetryRepository(rows, new DirectExecutor()));
+        MqttTransportManager.OutboundCommand out = ackFrom(102L, LMashPayload.ACK_ACCEPTED);
+
+        commander.processIncomingMessage(out.topic, out.payload);
+        commander.processIncomingMessage("t", telemetry(OWN_SERIAL, out.sequence, FIGHTER_USER).toBytes());
+
+        assertEquals("телеметрия с тем же (serial, sequence) принята", 1, rows.rows.size());
+        assertEquals(1, acks.size());
+    }
+
+    @Test
+    public void plaintextAckIsDroppedInAProtectedNetworkButEncryptedOneIsDelivered() throws Exception {
+        MqttTransportManager commander = commanderReceiving(lenientRepository());
+        commander.setProtectedNetwork(true);
+        LMashPayload open = LMashPayload.createAck(9L, NOW_SEC, OWN_SERIAL, FIGHTER_USER, COMMANDER, 5L,
+                LMashPayload.ACK_ACCEPTED);
+
+        commander.processIncomingMessage("t", open.toBytes());
+
+        assertTrue(acks.isEmpty());
+        assertEquals(1, commander.getDroppedCount(DropReason.PLAINTEXT_IN_PROTECTED_NETWORK));
+
+        MqttTransportManager.OutboundCommand out = ackFrom(5L, LMashPayload.ACK_ACCEPTED);
+        commander.processIncomingMessage(out.topic, out.payload);
+        assertEquals(1, acks.size());
+    }
+
+    @Test
+    public void plaintextAckIsAcceptedWhenTheNetworkIsNotProtected() {
+        MqttTransportManager commander = commanderReceiving(lenientRepository());
+
+        commander.processIncomingMessage("t", LMashPayload.createAck(9L, NOW_SEC, OWN_SERIAL, FIGHTER_USER, COMMANDER,
+                5L, LMashPayload.ACK_REJECTED).toBytes());
+
+        assertEquals(1, acks.size());
+        assertEquals(LMashPayload.ACK_REJECTED, acks.get(0).getResult());
+    }
+
+    @Test
+    public void ackOfAnUnboundDeviceOrWithAForgedUserIdIsDropped() throws Exception {
+        MockDeviceDao devices = new MockDeviceDao();
+        MockSubjectDao subjects = new MockSubjectDao();
+        MqttTransportManager commander = commanderReceiving(strictRepository(new MockTelemetryDao(), subjects, devices));
+        MqttTransportManager.OutboundCommand out = ackFrom(102L, LMashPayload.ACK_ACCEPTED);
+
+        commander.processIncomingMessage(out.topic, out.payload);
+        assertTrue("устройство не закреплено", acks.isEmpty());
+        assertEquals(1, commander.getDiagnosticsModel().getBindingMismatchErrorsCount());
+
+        subjects.insert(new SubjectEntity("subj-9", NET, 9999L, "Другой", null, "SOLDIER", null));
+        devices.insert(new DeviceEntity("dev-1", NET, OWN_SERIAL, "subj-9", 0L));
+        commander.processIncomingMessage(out.topic, out.payload);
+        assertTrue("устройство закреплено за другим userId", acks.isEmpty());
+
+        subjects.insert(new SubjectEntity("subj-2000", NET, FIGHTER_USER, "Боец", null, "SOLDIER", null));
+        devices.update(new DeviceEntity("dev-1", NET, OWN_SERIAL, "subj-2000", 0L));
+        commander.processIncomingMessage(out.topic, out.payload);
+        assertEquals("после привязки тот же ACK принят: отброшенный не отравил дедупликацию", 1, acks.size());
+    }
+
+    @Test
+    public void ackBitTogetherWithCheckInResponseBitIsMalformed() {
+        MqttTransportManager commander = commanderReceiving(lenientRepository());
+        LMashPayload both = LMashPayload.createAck(9L, NOW_SEC, OWN_SERIAL, FIGHTER_USER, COMMANDER, 5L,
+                LMashPayload.ACK_ACCEPTED);
+        both.setFlags(LMashPayload.FLAG_ACK | LMashPayload.FLAG_CHECK_IN_RESPONSE);
+
+        commander.processIncomingMessage("t", both.toBytes());
+
+        assertTrue(acks.isEmpty());
+        assertEquals(1, commander.getDroppedCount(DropReason.MALFORMED_ACK));
+    }
+
+    @Test
+    public void ackWithoutAListenerIsCountedAndAListenerFailureDoesNotEscape() throws Exception {
+        MqttTransportManager commander = new MqttTransportManager(lenientRepository(), keys);
+        MqttTransportManager sender = ackSender();
+        MqttTransportManager.OutboundCommand first = sender.prepareAck(COMMANDER, 1L, LMashPayload.ACK_ACCEPTED, FIGHTER_USER);
+        MqttTransportManager.OutboundCommand second = sender.prepareAck(COMMANDER, 2L, LMashPayload.ACK_ACCEPTED, FIGHTER_USER);
+
+        commander.processIncomingMessage(first.topic, first.payload);
+        assertEquals(1, commander.getAcksReceived());
+
+        commander.setAckListener(a -> {
+            throw new IllegalStateException("boom");
+        });
+        commander.processIncomingMessage(second.topic, second.payload);
+        assertEquals(2, commander.getAcksReceived());
+    }
+
+    @Test
+    public void ackRedirectedToTheCommandTopicFailsAuthentication() throws Exception {
+        MqttTransportManager commander = commanderReceiving(lenientRepository());
+        MqttTransportManager.OutboundCommand out = ackFrom(102L, LMashPayload.ACK_ACCEPTED);
+
+        commander.processIncomingMessage(
+                MqttTopicBuilder.buildCommandPublishTopic("mesh-a", "7F10/21A0", COMMANDER, OWN_SERIAL), out.payload);
+        commander.processIncomingMessage(
+                MqttTopicBuilder.buildTelemetryPublishTopic("mesh-a", "7F10/21A0", COMMANDER + 1, OWN_SERIAL), out.payload);
+
+        assertTrue(acks.isEmpty());
+        assertEquals(2, commander.getDiagnosticsModel().getDecryptionErrorsCount());
+    }
+
+    @Test
+    public void commandThroughTheCommandBranchStillWorksNextToAcks() throws Exception {
+        MqttTransportManager both = fighter(lenientRepository(), sequenceStore);
+        both.setAckListener(acks::add);
+        MqttTransportManager.OutboundCommand ack = ackFrom(7L, LMashPayload.ACK_RECEIVED);
+
+        both.processIncomingMessage(ack.topic, ack.payload);
+        both.processIncomingMessage("c", encrypted(command(8L, NOW_SEC, COMMANDER, OWN_SERIAL, LMashPayload.CMD_RETURN)));
+
+        assertEquals(1, acks.size());
+        assertEquals(1, received.size());
+        assertEquals(LMashPayload.CMD_RETURN, received.get(0).getCommandType());
+    }
+
+    @Test
+    public void wipeCommandCarriesTheTokenInTheTargetFieldsThroughTheWholeChain() throws Exception {
+        long token = 0x9904C5915E89A42FL;
+        MqttTransportManager commander = new MqttTransportManager(lenientRepository(), keys,
+                new CommandSequencer(new MapSequenceStore()));
+        commander.setCommandKeyId(KEY_ID);
+        MqttTransportManager fighter = realClockFighter();
+
+        MqttTransportManager.OutboundCommand out = commander.prepareCommand(
+                TacticalCommand.createWipe(1002L, token), COMMANDER, OWN_SERIAL);
+        fighter.processIncomingMessage(out.topic, out.payload);
+
+        assertEquals(1, received.size());
+        IncomingCommand c = received.get(0);
+        assertEquals(LMashPayload.CMD_WIPE, c.getCommandType());
+        assertEquals(token, LMashPayload.wipeTokenOf(c.getLatitudeE7(), c.getLongitudeE7()));
     }
 
     private static boolean containsSubsequence(byte[] haystack, byte[] needle) {

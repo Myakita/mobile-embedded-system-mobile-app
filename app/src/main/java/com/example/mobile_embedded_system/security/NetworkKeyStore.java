@@ -75,6 +75,23 @@ public class NetworkKeyStore {
         backend.destroy();
     }
 
+    /**
+     * Отдаёт сырой ключ сети. Нужен одному сценарию: командир выписывает код подключения (MES2) с ключом своей
+     * сети. Остальной код ключ не получает: шифрование идёт через {@link #encrypt}/{@link #decrypt}.
+     * Вызывающий обязан затереть результат сразу после использования.
+     *
+     * @throws CryptoException ключа нет или запись повреждена
+     */
+    public byte[] exportKey(String networkId, long keyId) throws CryptoException {
+        byte[] material = loadMaterial(networkId, keyId);
+        try {
+            algorithmOf(material);
+            return Arrays.copyOfRange(material, 1, material.length);
+        } finally {
+            Arrays.fill(material, (byte) 0);
+        }
+    }
+
     public byte[] encrypt(String networkId, long keyId, byte[] plaintext, byte[] aad) throws CryptoException {
         byte[] material = loadMaterial(networkId, keyId);
         try {

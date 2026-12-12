@@ -2,10 +2,16 @@ package com.example.mobile_embedded_system.enroll;
 
 import com.example.mobile_embedded_system.security.CryptoAlgorithm;
 
+import java.util.List;
+
 /**
  * Проверенная запись о подключении: то, что приложение сохраняет после успешного разбора кода.
  * Строится только из содержимого, прошедшего проверку полей, поэтому остальной код может
  * доверять её значениям. Версия кода в запись не входит: после разбора она неважна.
+ * <p>
+ * {@code wipeToken} и {@code roster} приходят только в коде MES2 и в БД не лежат: токен {@code EnrollmentManager}
+ * кладёт в защищённое хранилище, состав отдаёт как отложенный ({@code pendingRoster}). Запись, прочитанная из БД
+ * ({@code EnrollmentManager.current()}), несёт токен 0 и пустой состав.
  */
 public final class EnrollmentRecord {
 
@@ -23,6 +29,8 @@ public final class EnrollmentRecord {
     private final byte[] caPem;
     private final long notAfterEpochSec;
     private final byte[] nonce;
+    private final long wipeToken;
+    private final List<RosterEntry> roster;
 
     private EnrollmentRecord(EnrollmentPayload p) {
         this.networkId = p.getNetworkId();
@@ -39,6 +47,8 @@ public final class EnrollmentRecord {
         this.caPem = p.getCaPem();
         this.notAfterEpochSec = p.getNotAfterEpochSec();
         this.nonce = p.getNonce();
+        this.wipeToken = p.getWipeToken();
+        this.roster = p.getRoster();
     }
 
     /**
@@ -110,7 +120,17 @@ public final class EnrollmentRecord {
         return nonce.clone();
     }
 
-    /** Ключ и CA в toString не попадают намеренно. */
+    /** Токен удалённого стирания из кода MES2 (0 - нет); см. описание класса. */
+    public long getWipeToken() {
+        return wipeToken;
+    }
+
+    /** Состав подчинённых из кода MES2 (неизменяемый, возможно пустой); см. описание класса. */
+    public List<RosterEntry> getRoster() {
+        return roster;
+    }
+
+    /** Ключ, CA и токен в toString не попадают намеренно. */
     @Override
     public String toString() {
         return "EnrollmentRecord{networkId=" + networkId + ", role=" + role + ", userId=" + userId + "}";

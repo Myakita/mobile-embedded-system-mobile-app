@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.List;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -20,7 +21,7 @@ import java.util.regex.Pattern;
 public class OrderAuthGateTest {
 
     private static final Pattern DISPATCH =
-            Pattern.compile("\\.dispatch(Target|CheckIn|Hold|Return)Command\\(");
+            Pattern.compile("\\.dispatch(Target|CheckIn|Hold|Return|Wipe)Command\\(");
 
     private static File uiSourceDir() {
         String rel = "src/main/java/com/example/mobile_embedded_system/ui";
@@ -52,6 +53,23 @@ public class OrderAuthGateTest {
             }
         }
         assertTrue("не нашли ни одного вызова dispatch*Command: тест устарел", callSites >= 7);
+    }
+
+    @Test
+    public void wipeOrderIsCoveredByTheGateAndEveryDispatchMethodOfTheViewModelIsMatched() throws IOException {
+        assertTrue("вызов стирания должен ловиться стражником",
+                DISPATCH.matcher("viewModel.dispatchWipeCommand(id, cb)").find());
+        String vm = new String(Files.readAllBytes(new File(uiSourceDir(), "TelemetryViewModel.java").toPath()),
+                StandardCharsets.UTF_8);
+        Matcher declared = Pattern.compile("public void (dispatch\\w+Command)\\(").matcher(vm);
+        int methods = 0;
+        while (declared.find()) {
+            methods++;
+            assertTrue("новый приказ " + declared.group(1) + " не охвачен стражником: добавьте его в DISPATCH",
+                    DISPATCH.matcher("." + declared.group(1) + "(").find());
+        }
+        assertTrue("dispatchWipeCommand объявлен", vm.contains("public void dispatchWipeCommand("));
+        assertTrue("методов отправки приказов не меньше пяти", methods >= 5);
     }
 
     @Test

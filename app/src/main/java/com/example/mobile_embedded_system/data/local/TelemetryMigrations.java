@@ -60,6 +60,17 @@ final class TelemetryMigrations {
         };
     }
 
+    /**
+     * Миграция 9 -> 10: причина провала приказа ({@code commands.fail_reason}, «нет ответа», «нет решения
+     * бойца»). Колонка допускает NULL без значения по умолчанию, как {@link CommandEntity#failReason}; старые
+     * строки остаются с пустой причиной.
+     */
+    static String[] migrate9to10() {
+        return new String[]{
+                "ALTER TABLE commands ADD COLUMN fail_reason TEXT"
+        };
+    }
+
     static String[] migrate7to8() {
         String columnList = String.join(", ", COLUMNS);
         StringBuilder select = new StringBuilder();

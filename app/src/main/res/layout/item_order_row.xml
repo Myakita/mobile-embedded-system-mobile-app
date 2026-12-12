@@ -41,18 +41,43 @@
         android:layout_marginTop="6dp"
         android:textSize="12sp" />
 
-    <TextView
-        android:id="@+id/btnOrderAck"
-        style="@style/Text.Label"
+    <LinearLayout
+        android:id="@+id/rowOrderButtons"
         android:layout_width="match_parent"
-        android:layout_height="40dp"
+        android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
-        android:background="?attr/appInk"
-        android:clickable="true"
-        android:focusable="true"
-        android:gravity="center"
-        android:text="@string/orders_ack"
-        android:textColor="?attr/appSurface"
-        android:textSize="12sp"
-        android:textStyle="bold" />
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/btnOrderAck"
+            style="@style/Text.Label"
+            android:layout_width="0dp"
+            android:layout_height="40dp"
+            android:layout_marginEnd="4dp"
+            android:layout_weight="1"
+            android:background="?attr/appInk"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="@string/orders_ack"
+            android:textColor="?attr/appSurface"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnOrderReject"
+            style="@style/Text.Label"
+            android:layout_width="0dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="4dp"
+            android:layout_weight="1"
+            android:background="?attr/appSurfaceSunk"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="@string/orders_reject"
+            android:textColor="?attr/appInk"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 </LinearLayout>

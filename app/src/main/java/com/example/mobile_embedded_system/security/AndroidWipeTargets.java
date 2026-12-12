@@ -36,6 +36,8 @@ public class AndroidWipeTargets implements WipeTargets {
 
     /** Имя файла из {@code PrefsKeyBlobStore}: там константа private, имя продублировано сознательно. */
     static final String KEY_BLOBS_PREFS_NAME = "mes_network_key_blobs";
+    /** Токен стирания, commanderWipeKey и отложенный состав ({@link WipeSecretStore}): под тем же ключом-обёрткой. */
+    static final String WIPE_SECRETS_PREFS_NAME = WipeSecretStore.PREFS_NAME;
     static final String THEME_PREFS_NAME = ThemeManager.PREFS_NAME;
 
     private static final String PREFS_DIR_NAME = "shared_prefs";
@@ -101,7 +103,8 @@ public class AndroidWipeTargets implements WipeTargets {
             failures.add(e);
         }
         try {
-            // Чистит blob'ы сетей и уничтожает ключ-обёртку в Keystore: уцелевшие копии больше не расшифровать.
+            // Чистит blob'ы сетей и уничтожает ключ-обёртку в Keystore: уцелевшие копии больше не расшифровать,
+            // в том числе blob'ы WipeSecretStore (токен стирания, commanderWipeKey): ключ-обёртка у них общий.
             keyStore.clear();
         } catch (Exception e) {
             failures.add(e);
@@ -117,6 +120,7 @@ public class AndroidWipeTargets implements WipeTargets {
         Set<String> names = new LinkedHashSet<>();
         names.add(THEME_PREFS_NAME);
         names.add(KEY_BLOBS_PREFS_NAME);
+        names.add(WIPE_SECRETS_PREFS_NAME);
         File[] existing = prefsDir.listFiles();
         if (existing != null) {
             for (File file : existing) {

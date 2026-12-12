@@ -30,9 +30,19 @@ import com.example.mobile_embedded_system.domain.HierarchyNode;
 import com.example.mobile_embedded_system.domain.KmlTrackSerializer;
 import com.example.mobile_embedded_system.domain.orders.CommandStatus;
 import com.example.mobile_embedded_system.domain.orders.IncomingOrder;
+import com.example.mobile_embedded_system.domain.orders.OrderJournalEntry;
+import com.example.mobile_embedded_system.domain.orders.OrderReplies;
+import com.example.mobile_embedded_system.domain.orders.OutgoingOrders;
+import com.example.mobile_embedded_system.domain.orders.RemoteWipe;
+import com.example.mobile_embedded_system.enroll.EnrollmentIssuer;
 import com.example.mobile_embedded_system.enroll.EnrollmentRecord;
+import com.example.mobile_embedded_system.enroll.IssuedCode;
 import com.example.mobile_embedded_system.enroll.Permissions;
+import com.example.mobile_embedded_system.enroll.RepositoryDeviceRegistrar;
 import com.example.mobile_embedded_system.enroll.Role;
+import com.example.mobile_embedded_system.enroll.RosterApplier;
+import com.example.mobile_embedded_system.enroll.SubordinateRegistrar;
+import com.example.mobile_embedded_system.enroll.WipeTokens;
 import com.example.mobile_embedded_system.security.AndroidWipeTargets;
 import com.example.mobile_embedded_system.security.KeyStoreManager;
 import com.example.mobile_embedded_system.security.WipeManager;
@@ -55,6 +65,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -142,8 +153,44 @@ public class TelemetryViewModel extends AndroidViewModel {
     private final UnitHierarchyManager hierarchyManager;
     private final OrderNotifier orderNotifier;
     private final CommandDispatcher commandDispatcher;
+    /** Командир: ACK, сроки и журнал исходящих приказов. */
+    private final OutgoingOrders outgoingOrders;
+    /** Боец: ACK «получено», «принято» и «отклонено». */
+    private final OrderReplies orderReplies;
+    /** Боец: исполнение приказа WIPE. */
+    private final RemoteWipe remoteWipe;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile boolean wiped = false;
+
+    /**
+     * Токены удалённого стирания. До {@link #setWipeTokens} токенов нет: боец отклоняет любой WIPE (ACK
+     * «отклонено»), командир не может его отдать.
+     */
+    private volatile WipeTokens wipeTokens = NO_WIPE_TOKENS;
+    private static final WipeTokens NO_WIPE_TOKENS = new WipeTokens() {
+        @Override
+        public boolean verify(long presented) {
+            return false;
+        }
+
+        @Override
+        public long tokenFor(long serial) {
+            return 0L;
+        }
+    };
+    private final MutableLiveData<WipeManager.WipeReport> remoteWipeDone = new MutableLiveData<>();
+    private LiveData<List<OrderJournalEntry>> orderJournal;
+    private static final long ORDER_SWEEP_INTERVAL_MS = 5_000L;
+    private final Runnable orderSweepTask = new Runnable() {
+        @Override
+        public void run() {
+            if (wiped) {
+                return;
+            }
+            sweepOrders();
+            mainHandler.postDelayed(this, ORDER_SWEEP_INTERVAL_MS);
+        }
+    };
 
     private final AtomicLong connectionGeneration = new AtomicLong();
     private final MutableLiveData<ConnectionState> connectionState = new MutableLiveData<>(ConnectionState.DISCONNECTED);
@@ -188,6 +235,8 @@ public class TelemetryViewModel extends AndroidViewModel {
     public TelemetryViewModel(@NonNull Application application) {
         super(application);
         this.services = AppServices.get(application);
+        // Токены удалённого стирания лежат в защищённом хранилище; их читают только в фоне (verify и tokenFor).
+        setWipeTokens(services.getWipeTokens());
         this.enrollment = services.enrollmentSnapshot();
         this.role = enrollment != null ? enrollment.getRole() : null;
         this.selfUserId = enrollment != null ? enrollment.getUserId() : NO_USER;
@@ -219,8 +268,27 @@ public class TelemetryViewModel extends AndroidViewModel {
         this.hierarchyManager = UnitHierarchyManager.detached(repository.getSubjectDao(), repository.getExecutorService());
         this.orderNotifier = new OrderNotifier(application);
         this.commandDispatcher = new CommandDispatcher(this::transmit, this::storeCommand, REASON_NO_LINK);
+        this.outgoingOrders = new OutgoingOrders(repository.getCommandDao(), (net, userId) -> {
+            DeviceEntity device = repository.getDeviceForUserSync(net, userId);
+            return device != null ? Long.valueOf(device.serial) : null;
+        }, System::currentTimeMillis);
+        this.orderReplies = new OrderReplies(repository.getCommandDao(), this::sendAck);
+        this.remoteWipe = new RemoteWipe(new WipeTokens() {
+            @Override
+            public boolean verify(long presented) {
+                return wipeTokens.verify(presented);
+            }
 
-        this.hierarchyManager.setOnNetworkLoaded(() -> loadedHierarchy.postValue(hierarchyManager.getCurrentNetworkId()));
+            @Override
+            public long tokenFor(long serial) {
+                return wipeTokens.tokenFor(serial);
+            }
+        }, this::sendAck, this::wipeRemotely);
+
+        this.hierarchyManager.setOnNetworkLoaded(() -> {
+            loadedHierarchy.postValue(hierarchyManager.getCurrentNetworkId());
+            applyPendingRosterOnce();
+        });
         if (enrollment != null) {
             bindEnrollment();
             markRosterLoading();
@@ -254,7 +322,120 @@ public class TelemetryViewModel extends AndroidViewModel {
             }
             mqttTransport.setCommandListener(this::onIncomingCommand);
             loadIncomingOrdersFromJournal(netId);
+        } else if (role == Role.COMMANDER) {
+            mqttTransport.setAckListener(this::onAck);
+            mainHandler.postDelayed(orderSweepTask, ORDER_SWEEP_INTERVAL_MS);
         }
+    }
+
+    /**
+     * Токены удалённого стирания (реализация и хранение в пакете enroll). Вызывается один раз после создания
+     * ViewModel; до этого WIPE у бойца отклоняется, а командир его отдать не может.
+     */
+    public void setWipeTokens(WipeTokens tokens) {
+        this.wipeTokens = tokens != null ? tokens : NO_WIPE_TOKENS;
+    }
+
+    // ---- Выпуск кодов подключения и состав из кода MES2 (командир) ----
+
+    /** Итог выпуска кода: на главном потоке, ровно один из двух методов. */
+    public interface IssueCallback {
+        void onIssued(IssuedCode code);
+
+        /** @param message понятная командиру причина отказа */
+        void onRefused(String message);
+    }
+
+    /**
+     * Выпускает код подключения бойцу или подкомандиру (только командир). Считает PBKDF2 и читает ключ сети из
+     * Keystore, поэтому идёт на отдельном потоке; в БД и дерево ничего не пишет: боец вносится отдельным шагом
+     * {@link #registerIssuedCode}, чтобы экран успел показать код.
+     */
+    public void issueEnrollmentCode(long userId, long serial, Role recipientRole, String relPath, IssueCallback callback) {
+        if (!isEnrolled() || !Permissions.canIssueEnrollmentCodes(role)) {
+            mainHandler.post(() -> callback.onRefused("Выпускать коды может только командир."));
+            return;
+        }
+        final EnrollmentIssuer issuer = services.enrollmentIssuer(hierarchyManager,
+                (networkId, candidate) -> repository.getDeviceBySerialSync(networkId, candidate) != null);
+        new Thread(() -> {
+            try {
+                IssuedCode issued = issuer.issue(userId, serial, recipientRole, relPath);
+                mainHandler.post(() -> callback.onIssued(issued));
+            } catch (EnrollmentIssuer.IssueException e) {
+                mainHandler.post(() -> callback.onRefused(e.getMessage()));
+            } catch (RuntimeException e) {
+                Log.e("TelemetryVM", "Выпуск кода не удался: " + e.getClass().getSimpleName());
+                mainHandler.post(() -> callback.onRefused("Код не выпущен: внутренняя ошибка. Повторите."));
+            }
+        }, "issue-code").start();
+    }
+
+    /** Вносит выпущенного бойца в дерево и закрепляет за ним устройство; итог приходит на главном потоке. */
+    public void registerIssuedCode(IssuedCode issued, java.util.function.Consumer<SubordinateRegistrar.Outcome> done) {
+        if (!isEnrolled() || !Permissions.canEditHierarchy(role)) {
+            mainHandler.post(() -> done.accept(null));
+            return;
+        }
+        EnrollmentIssuer.registerIssued(issued, hierarchyManager, new RepositoryDeviceRegistrar(repository),
+                outcome -> mainHandler.post(() -> {
+                    if (outcome != null && outcome.isOk()) {
+                        // Серийный номер нового бойца нужен журналу приказов: кэш устарел.
+                        userSerialCache.clear();
+                        prewarmUserSerialCache(currentNetworkId());
+                    }
+                    done.accept(outcome);
+                }));
+    }
+
+    /** Состав из кода MES2 применяется один раз за жизнь ViewModel, после загрузки дерева. */
+    private final AtomicBoolean rosterApplyStarted = new AtomicBoolean();
+
+    /** Итог применения отложенного состава: одна строка, ровно как для лога и тоста. */
+    private final MutableLiveData<String> rosterApplied = new MutableLiveData<>();
+
+    public LiveData<String> getRosterApplied() {
+        return rosterApplied;
+    }
+
+    /**
+     * Вызывается после каждой загрузки иерархии (поток исполнителя, под замком менеджера): у командира с
+     * отложенным составом из кода MES2 вносит его в дерево. Тяжёлое (чтение секрета в Keystore) уходит на свой
+     * поток, чтобы не держать замок иерархии.
+     */
+    private void applyPendingRosterOnce() {
+        if (enrollment == null || role != Role.COMMANDER || wiped) {
+            return;
+        }
+        if (!enrollment.getNetworkId().equals(hierarchyManager.getCurrentNetworkId())
+                || !rosterApplyStarted.compareAndSet(false, true)) {
+            return;
+        }
+        new Thread(() -> {
+            try {
+                new RosterApplier(hierarchyManager, new RepositoryDeviceRegistrar(repository))
+                        .applyPending(services.enrollment(), report -> {
+                            if (report.getAdded() == 0 && report.getAlreadyPresent().isEmpty()
+                                    && report.getFailures().isEmpty()) {
+                                return; // отложенного состава не было: сообщать нечего
+                            }
+                            StringBuilder line = new StringBuilder(IssueUiText.rosterSummary(report.getAdded(),
+                                    report.getAlreadyPresent().size(), report.getFailures().size()));
+                            for (RosterApplier.Failure failure : report.getFailures()) {
+                                line.append("; ").append(failure.getUserId()).append(": ").append(failure.getOutcome());
+                            }
+                            Log.i("TelemetryVM", line.toString());
+                            rosterApplied.postValue(line.toString());
+                            if (report.getAdded() > 0) {
+                                userSerialCache.clear();
+                                prewarmUserSerialCache(currentNetworkId());
+                            }
+                        });
+            } catch (RuntimeException e) {
+                Log.w("TelemetryVM", "Состав из кода не применён: " + e.getClass().getSimpleName());
+                rosterApplyStarted.set(false);
+            }
+        }, "roster-apply").start();
     }
 
     // ---- Личность и права ----
@@ -623,6 +804,7 @@ public class TelemetryViewModel extends AndroidViewModel {
     public void wipeAll(WipeCallback callback) {
         wiped = true;
         orderNotifier.cancel();
+        mainHandler.removeCallbacks(orderSweepTask);
         Thread worker = new Thread(() -> {
             java.util.concurrent.ExecutorService executor = repository.getExecutorService();
             List<AndroidWipeTargets.TransportStopper> stoppers = Arrays.asList(
@@ -687,6 +869,7 @@ public class TelemetryViewModel extends AndroidViewModel {
     protected void onCleared() {
         connectionGeneration.incrementAndGet();
         super.onCleared();
+        mainHandler.removeCallbacks(orderSweepTask);
         mockGenerator.stop();
         mqttTransport.disconnect();
         directTransport.disconnect();
@@ -773,6 +956,9 @@ public class TelemetryViewModel extends AndroidViewModel {
     private static final String REASON_NOT_ENROLLED = "ПРИЛОЖЕНИЕ НЕ ПОДКЛЮЧЕНО К СЕТИ";
     private static final String REASON_NO_ROLE = "ВАША РОЛЬ НЕ ПОЗВОЛЯЕТ ОТДАВАТЬ ПРИКАЗЫ";
     private static final String REASON_NO_DEVICE = "У БОЙЦА НЕТ ЗАРЕГИСТРИРОВАННОГО УСТРОЙСТВА";
+    private static final String REASON_NO_WIPE_TOKEN = "ТОКЕН СТИРАНИЯ НЕДОСТУПЕН";
+    private static final String REASON_WIPE_NEEDS_LINK = "СТИРАНИЕ ДОСТУПНО ТОЛЬКО ПРИ РЕАЛЬНОЙ СВЯЗИ";
+    private static final String REASON_WIPE_SELF = "НЕЛЬЗЯ СТЕРЕТЬ СВОЁ УСТРОЙСТВО ПРИКАЗОМ";
 
     private String currentNetworkId() {
         String id = activeNetworkId.getValue();
@@ -792,7 +978,8 @@ public class TelemetryViewModel extends AndroidViewModel {
             return false;
         }
         boolean sent = false;
-        if (directTransport.isConnected()) {
+        // токен стирания по прямому каналу не ходит: WIPE только через MQTT (прямой канал не менялся)
+        if (command.getCommandType() != LMashPayload.CMD_WIPE && directTransport.isConnected()) {
             sent |= directTransport.sendCommandDirect(command, selfUserId);
         }
         if (mqttTransport.isConnected()) {
@@ -942,6 +1129,113 @@ public class TelemetryViewModel extends AndroidViewModel {
                 () -> waypointManager.removeWaypointOfUnit(targetUserId), callback);
     }
 
+    /**
+     * Удалённое стирание бойца (WIPE). Только командир (право и субординация как у остальных приказов); боец
+     * должен быть из дерева с зарегистрированным устройством, токен берётся из {@link WipeTokens#tokenFor}
+     * (0 — отказ «токен недоступен»). В режиме имитатора WIPE не отдаётся: стирать там нечего, а «подтверждение»
+     * без бойца было бы ложью. Приказ записывается в журнал как остальные; его статус меняется по ACK бойца
+     * («принято» -> ACKNOWLEDGED, «отклонено» -> REJECTED) или по сроку. Экран обязан вызывать метод только из
+     * {@code OrderAuth.confirm} после отдельного подтверждения (удержание кнопки); это проверяет OrderAuthGateTest.
+     */
+    public void dispatchWipeCommand(long targetUserId, DispatchCallback callback) {
+        String denied = authorizationError(targetUserId, "WIPE");
+        if (denied == null && targetUserId == selfUserId) {
+            denied = REASON_WIPE_SELF;
+        }
+        if (denied == null && isMockMode()) {
+            denied = REASON_WIPE_NEEDS_LINK;
+        }
+        java.util.concurrent.ExecutorService executor = repository.getExecutorService();
+        if (denied == null && (executor == null || executor.isShutdown())) {
+            denied = REASON_NO_LINK;
+        }
+        if (denied != null) {
+            finishDispatch(DispatchResult.rejected(denied), null, callback);
+            return;
+        }
+        executor.execute(() -> {
+            DispatchResult result;
+            Long serial = registeredSerialOf(targetUserId);
+            long token = serial != null ? wipeTokens.tokenFor(serial) : 0L;
+            if (serial == null) {
+                result = DispatchResult.rejected(REASON_NO_DEVICE);
+            } else if (token == 0L) {
+                result = DispatchResult.rejected(REASON_NO_WIPE_TOKEN);
+            } else {
+                try {
+                    result = commandDispatcher.dispatch(TacticalCommand.createWipe(targetUserId, token), targetUserId,
+                            LMashPayload.CMD_WIPE, false, null);
+                } catch (RuntimeException e) {
+                    Log.e("TelemetryVM", "WIPE не отправлен: " + e.getMessage(), e);
+                    result = DispatchResult.rejected(REASON_NO_LINK);
+                }
+            }
+            finishDispatch(result, null, callback);
+        });
+    }
+
+    // ---- ACK, сроки и журнал приказов командира ----
+
+    /** ACK из сети (поток MQTT-обратного вызова): обработка уходит на поток репозитория. Обрабатывает только командир. */
+    private void onAck(MqttTransportManager.IncomingAck ack) {
+        java.util.concurrent.ExecutorService executor = repository.getExecutorService();
+        if (repository.getCommandDao() == null || executor == null || executor.isShutdown()) {
+            return;
+        }
+        final boolean commander = isEnrolled() && role == Role.COMMANDER;
+        executor.execute(() -> {
+            OutgoingOrders.AckOutcome outcome = outgoingOrders.onAck(ack, selfUserId, commander);
+            if (outcome != OutgoingOrders.AckOutcome.APPLIED) {
+                Log.d("TelemetryVM", "ACK не применён (" + outcome + "): serial=" + ack.getFromSerial()
+                        + ", acked=" + ack.getAckedSequence() + ", result=" + ack.getResult());
+            }
+        });
+    }
+
+    /** Проверка сроков ответа исходящих приказов (раз в {@link #ORDER_SWEEP_INTERVAL_MS}, на потоке репозитория). */
+    private void sweepOrders() {
+        java.util.concurrent.ExecutorService executor = repository.getExecutorService();
+        if (repository.getCommandDao() == null || executor == null || executor.isShutdown()) {
+            return;
+        }
+        final String netId = currentNetworkId();
+        executor.execute(() -> {
+            try {
+                outgoingOrders.sweep(netId);
+            } catch (RuntimeException e) {
+                Log.w("TelemetryVM", "Проверка сроков приказов не удалась: " + e.getMessage());
+            }
+        });
+    }
+
+    /**
+     * Журнал приказов командира: исходящие приказы активной сети, новые первыми, с адресатом (userId и serial),
+     * подписью типа, статусом, причиной FAILED и временем. Обновляется сам при смене статуса (ACK, срок).
+     * У бойца журнал пуст. Экран: {@code OrdersJournalFragment}.
+     */
+    public LiveData<List<OrderJournalEntry>> getOrderJournal() {
+        if (orderJournal == null) {
+            orderJournal = Transformations.switchMap(activeNetworkId, netId -> {
+                final String net = netId != null ? netId : "mesh-a";
+                LiveData<List<CommandEntity>> source = isEnrolled() && role == Role.COMMANDER
+                        ? repository.getCommandsForNetwork(net) : null;
+                if (source == null) {
+                    return new MutableLiveData<List<OrderJournalEntry>>(new ArrayList<>());
+                }
+                return Transformations.map(source, rows -> OrderJournalEntry.outgoing(rows, userId -> {
+                    Long cached = userSerialCache.get(net + "/" + userId);
+                    return cached != null ? cached : 0L;
+                }));
+            });
+        }
+        return orderJournal;
+    }
+
+    /** Отправка ACK по сети с серийного номера и userId этого устройства; блокирует до PUBACK. true: брокер принял. */
+    private boolean sendAck(long commanderUserId, long ackedSequence, int result) {
+        return mqttTransport.publishAck(commanderUserId, ackedSequence, result, selfUserId);
+    }
+
     // ---- Приём приказов бойцом ----
 
     /** Принятые приказы, новые первыми. Пустой список у командира. */
@@ -951,6 +1245,10 @@ public class TelemetryViewModel extends AndroidViewModel {
 
     /** Вызывается транспортом после расшифровки, проверки адресата и защиты от повтора; исключение означает «не принято». */
     private void onIncomingCommand(MqttTransportManager.IncomingCommand command) {
+        if (command.getCommandType() == LMashPayload.CMD_WIPE) {
+            onIncomingWipe(command);
+            return;
+        }
         if (!isFighter()) {
             throw new IllegalStateException("команды принимает только боец");
         }
@@ -967,6 +1265,41 @@ public class TelemetryViewModel extends AndroidViewModel {
         }
         applyOrderToLocalMap(order);
         orderNotifier.notifyOrder(order);
+        // ACK «получено»: кадр дошёл, решения человека ещё нет. Уходит с потока репозитория, после записи приказа.
+        executor.execute(() -> orderReplies.onReceived(command));
+    }
+
+    /**
+     * WIPE: не приказ для списка и не требует OrderAuth бойца. Командир (владелец приложения) его игнорирует. Проверка
+     * токена, ACK и стирание идут на потоке репозитория: ACK блокирует до PUBACK и не должен идти с потока MQTT.
+     */
+    private void onIncomingWipe(MqttTransportManager.IncomingCommand command) {
+        if (!isFighter()) {
+            Log.w("TelemetryVM", "WIPE игнорирован: приложение не бойца");
+            return;
+        }
+        java.util.concurrent.ExecutorService executor = repository.getExecutorService();
+        if (executor == null || executor.isShutdown()) {
+            throw new IllegalStateException("исполнитель недоступен");
+        }
+        executor.execute(() -> {
+            RemoteWipe.Outcome outcome = remoteWipe.handle(command);
+            Log.w("TelemetryVM", "WIPE от [" + command.getSourceUserId() + "]: " + outcome);
+        });
+    }
+
+    /** Стирание по приказу: как «Стереть всё», итог для экрана приходит в {@link #getRemoteWipeDone()}. */
+    private void wipeRemotely() {
+        wipeAll(remoteWipeDone::setValue);
+    }
+
+    /**
+     * Событие «стёрто удалённо»: приходит на главном потоке, когда стирание по приказу WIPE закончено. Экран
+     * обязан вернуться к подключению (как после «Стереть всё»: {@code MainActivity.onWiped()}). null, пока
+     * стирания не было.
+     */
+    public LiveData<WipeManager.WipeReport> getRemoteWipeDone() {
+        return remoteWipeDone;
     }
 
     /** Метка цели бойца на карте: новая цель заменяет прежнюю, HOLD и RETURN её снимают. */
@@ -1012,35 +1345,60 @@ public class TelemetryViewModel extends AndroidViewModel {
     }
 
     /**
-     * «Принял»: RECEIVED -> ACKNOWLEDGED. Ответ уходит только внутри приложения (журнал); ACK-кадр по сети —
-     * волна 3. Командир этого статуса по сети не увидит: у него приказ остаётся «отправлен».
+     * «Принял»: RECEIVED -> ACKNOWLEDGED в журнале бойца и ACK «принято» командиру по сети (ACK уходит только если
+     * статус действительно изменился).
      *
      * @param callback true, если статус изменился (на главном потоке); может быть null
      */
     public void acknowledgeOrder(String orderId, java.util.function.Consumer<Boolean> callback) {
-        if (!isFighter()) {
+        answerOrder(orderId, CommandStatus.ACKNOWLEDGED, orderReplies::accept, callback);
+    }
+
+    /**
+     * «Не могу»: RECEIVED -> REJECTED и ACK «отклонено» командиру (кнопка «ОТКЛОНИТЬ» на экране приказов бойца).
+     *
+     * @param callback true, если статус изменился (на главном потоке); может быть null
+     */
+    public void rejectOrder(String orderId, java.util.function.Consumer<Boolean> callback) {
+        answerOrder(orderId, CommandStatus.REJECTED, orderReplies::reject, callback);
+    }
+
+    private void answerOrder(String orderId, CommandStatus target,
+                             java.util.function.Predicate<String> answer, java.util.function.Consumer<Boolean> callback) {
+        java.util.concurrent.ExecutorService executor = repository.getExecutorService();
+        if (!isFighter() || repository.getCommandDao() == null || executor == null || executor.isShutdown()) {
             if (callback != null) {
                 callback.accept(false);
             }
             return;
         }
-        repository.updateCommandStatus(orderId, CommandStatus.ACKNOWLEDGED, changed -> mainHandler.post(() -> {
-            if (changed) {
-                synchronized (ordersLock) {
-                    for (int i = 0; i < incomingOrderList.size(); i++) {
-                        IncomingOrder order = incomingOrderList.get(i);
-                        if (order.getId().equals(orderId)) {
-                            incomingOrderList.set(i, order.withStatus(CommandStatus.ACKNOWLEDGED));
+        executor.execute(() -> {
+            boolean changed;
+            try {
+                changed = answer.test(orderId);
+            } catch (RuntimeException e) {
+                Log.e("TelemetryVM", "Ответ на приказ не записан: " + e.getMessage(), e);
+                changed = false;
+            }
+            final boolean done = changed;
+            mainHandler.post(() -> {
+                if (done) {
+                    synchronized (ordersLock) {
+                        for (int i = 0; i < incomingOrderList.size(); i++) {
+                            IncomingOrder order = incomingOrderList.get(i);
+                            if (order.getId().equals(orderId)) {
+                                incomingOrderList.set(i, order.withStatus(target));
+                            }
                         }
+                        incomingOrders.setValue(new ArrayList<>(incomingOrderList));
                     }
-                    incomingOrders.setValue(new ArrayList<>(incomingOrderList));
+                    orderNotifier.cancel();
                 }
-                orderNotifier.cancel();
-            }
-            if (callback != null) {
-                callback.accept(changed);
-            }
-        }));
+                if (callback != null) {
+                    callback.accept(done);
+                }
+            });
+        });
     }
 
     public LiveData<List<CommandEntity>> getCommandsForActiveNetwork() {

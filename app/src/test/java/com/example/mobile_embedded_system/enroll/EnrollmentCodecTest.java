@@ -363,7 +363,7 @@ public class EnrollmentCodecTest {
     public void foreignVersionIsRejectedBeforeDecrypting() {
         byte[] raw = rawOf(EnrollmentCodec.encode(base().build(), SECRET, RANDOM));
 
-        for (int version : new int[]{0, 2, 255}) {
+        for (int version : new int[]{0, 3, 255}) {
             raw[0] = (byte) version;
             assertDecodeError(Error.UNSUPPORTED_VERSION, codeOf(raw), SECRET);
         }
@@ -372,7 +372,7 @@ public class EnrollmentCodecTest {
     @Test
     public void encodeRefusesToWriteForeignVersion() {
         assertThrows(EnrollmentCodec.EncodeException.class,
-                () -> EnrollmentCodec.encode(base().version(2).build(), SECRET, RANDOM));
+                () -> EnrollmentCodec.encode(base().version(3).build(), SECRET, RANDOM));
     }
 
     @Test

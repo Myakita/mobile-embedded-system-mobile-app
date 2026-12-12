@@ -25,7 +25,8 @@ public class CommandStatusTest {
     public void transitionTableIsExactlyAsDocumented() {
         assertEquals(EnumSet.of(CommandStatus.DISPATCHED, CommandStatus.FAILED, CommandStatus.REJECTED),
                 allowedFrom(CommandStatus.CREATED));
-        assertEquals(EnumSet.of(CommandStatus.ACKNOWLEDGED, CommandStatus.FAILED, CommandStatus.REJECTED),
+        assertEquals(EnumSet.of(CommandStatus.RECEIVED, CommandStatus.ACKNOWLEDGED, CommandStatus.FAILED,
+                        CommandStatus.REJECTED),
                 allowedFrom(CommandStatus.DISPATCHED));
         assertEquals(EnumSet.of(CommandStatus.ACKNOWLEDGED, CommandStatus.FAILED, CommandStatus.REJECTED),
                 allowedFrom(CommandStatus.RECEIVED));
@@ -57,9 +58,17 @@ public class CommandStatusTest {
     @Test
     public void commanderAndFighterFlowsDoNotCross() {
         assertFalse(CommandStatus.CREATED.canTransitionTo(CommandStatus.RECEIVED));
-        assertFalse(CommandStatus.DISPATCHED.canTransitionTo(CommandStatus.RECEIVED));
         assertFalse(CommandStatus.RECEIVED.canTransitionTo(CommandStatus.DISPATCHED));
         assertFalse(CommandStatus.RECEIVED.canTransitionTo(CommandStatus.CREATED));
+    }
+
+    @Test
+    public void dispatchedOrderBecomesReceivedOnDeliveryAckAndThenWaitsForTheHuman() {
+        assertTrue(CommandStatus.DISPATCHED.canTransitionTo(CommandStatus.RECEIVED));
+        assertTrue(CommandStatus.RECEIVED.canTransitionTo(CommandStatus.ACKNOWLEDGED));
+        assertTrue(CommandStatus.RECEIVED.canTransitionTo(CommandStatus.REJECTED));
+        assertTrue(CommandStatus.RECEIVED.canTransitionTo(CommandStatus.FAILED));
+        assertFalse("RECEIVED не повторяется", CommandStatus.RECEIVED.canTransitionTo(CommandStatus.RECEIVED));
     }
 
     @Test

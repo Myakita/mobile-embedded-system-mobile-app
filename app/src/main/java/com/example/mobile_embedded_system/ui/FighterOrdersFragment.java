@@ -23,9 +23,9 @@ import java.util.Date;
 import java.util.List;
 
 /**
- * Экран приказов бойца: что приказано, от кого, цель и кнопка «Принял». Сигнал (вибрация, уведомление) даёт
- * {@code OrderNotifier} в момент приёма; здесь только список и ответ. Ответ «Принял» остаётся внутри
- * приложения: по сети командиру он пока не уходит.
+ * Экран приказов бойца: что приказано, от кого, цель и кнопки «Принял» и «Отклонить». Сигнал (вибрация,
+ * уведомление) даёт {@code OrderNotifier} в момент приёма; здесь только список и ответ. Ответ уходит командиру
+ * по сети (ACK «принято» или «отклонено»); «получено» уходит само в момент приёма.
  */
 public class FighterOrdersFragment extends Fragment {
 
@@ -63,6 +63,14 @@ public class FighterOrdersFragment extends Fragment {
         });
     }
 
+    private void reject(IncomingOrder order) {
+        viewModel.rejectOrder(order.getId(), changed -> {
+            if (!changed && isAdded()) {
+                Toast.makeText(requireContext(), R.string.orders_reject_failed, Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
     private final class OrdersAdapter extends RecyclerView.Adapter<OrdersAdapter.Holder> {
         private final List<IncomingOrder> items = new ArrayList<>();
 
@@ -96,8 +104,9 @@ public class FighterOrdersFragment extends Fragment {
                 holder.target.setVisibility(View.GONE);
             }
             holder.status.setText(OrderUiText.statusLabel(order.getStatus(), true));
-            holder.ack.setVisibility(order.isPending() ? View.VISIBLE : View.GONE);
+            holder.buttons.setVisibility(order.isPending() ? View.VISIBLE : View.GONE);
             holder.ack.setOnClickListener(v -> acknowledge(order));
+            holder.reject.setOnClickListener(v -> reject(order));
         }
 
         @Override
@@ -110,7 +119,9 @@ public class FighterOrdersFragment extends Fragment {
             final TextView meta;
             final TextView target;
             final TextView status;
+            final View buttons;
             final TextView ack;
+            final TextView reject;
 
             Holder(@NonNull View itemView) {
                 super(itemView);
@@ -118,7 +129,9 @@ public class FighterOrdersFragment extends Fragment {
                 meta = itemView.findViewById(R.id.textOrderMeta);
                 target = itemView.findViewById(R.id.textOrderTarget);
                 status = itemView.findViewById(R.id.textOrderStatus);
+                buttons = itemView.findViewById(R.id.rowOrderButtons);
                 ack = itemView.findViewById(R.id.btnOrderAck);
+                reject = itemView.findViewById(R.id.btnOrderReject);
             }
         }
     }

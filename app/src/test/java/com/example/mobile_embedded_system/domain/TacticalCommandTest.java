@@ -172,4 +172,29 @@ public class TacticalCommandTest {
         TacticalCommand c = TacticalCommand.createCheckIn(1002L);
         assertNotEquals(hex(c.toBytes(1L, 1001L)), hex(c.toBytes(2L, 1001L)));
     }
+
+    @Test
+    public void wipeCommandPutsTheTokenIntoTheTargetFields() {
+        long token = 0x9904C5915E89A42FL;
+        TacticalCommand wipe = TacticalCommand.createWipe(1002L, token);
+
+        assertEquals("WIPE", TacticalCommand.CMD_WIPE);
+        assertEquals(TacticalCommand.CMD_WIPE, wipe.getCommand());
+        assertEquals(LMashPayload.CMD_WIPE, wipe.getCommandType());
+        assertEquals(token, wipe.getWipeToken());
+
+        LMashPayload payload = wipe.toLMashPayload(104L, 1001L);
+        assertTrue(payload.isCommand());
+        assertEquals(LMashPayload.CMD_WIPE, payload.getCommandType());
+        assertEquals((int) token, payload.getLatitudeE7());
+        assertEquals((int) (token >>> 32), payload.getLongitudeE7());
+        assertEquals(token, LMashPayload.fromBytes(wipe.toBytes(104L, 1001L)).getWipeToken());
+    }
+
+    @Test
+    public void otherOrdersCarryNoWipeToken() {
+        assertEquals(0L, TacticalCommand.createHold(1002L, 55.0, 37.0).getWipeToken());
+        assertEquals(0L, TacticalCommand.createCheckIn(1002L).getWipeToken());
+        assertEquals(0L, new TacticalCommand(1002L, "ОБУ", 1.0, 2.0).getWipeToken());
+    }
 }

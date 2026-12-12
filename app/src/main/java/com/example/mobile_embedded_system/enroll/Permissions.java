@@ -26,8 +26,16 @@ public final class Permissions {
         return role == Role.COMMANDER;
     }
 
-    /** Удалённая очистка устройства пока не поддерживается никем. */
+    /**
+     * Удалённое стирание устройства подчинённого (команда WIPE). Право командира; токен бойца и положение
+     * в дереве проверяются отдельно (слой отправки приказов).
+     */
     public static boolean canWipeRemotely(Role role) {
-        return false;
+        return role == Role.COMMANDER;
+    }
+
+    /** Выпуск кодов подключения (MES2) бойцам и подкомандирам из приложения. */
+    public static boolean canIssueEnrollmentCodes(Role role) {
+        return role == Role.COMMANDER;
     }
 }

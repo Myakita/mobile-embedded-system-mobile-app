@@ -34,7 +34,7 @@ import java.util.Arrays;
 )
 public abstract class AppDatabase extends RoomDatabase {
 
-    public static final int VERSION = 9;
+    public static final int VERSION = 10;
 
     public static final String DB_NAME = "unit_monitor_db";
 
@@ -75,11 +75,21 @@ public abstract class AppDatabase extends RoomDatabase {
         }
     };
 
+    /** commands.fail_reason: причина провала приказа для журнала командира. */
+    static final Migration COMMAND_FAIL_REASON = new Migration(9, 10) {
+        @Override public void migrate(SupportSQLiteDatabase db) {
+            for (String sql : TelemetryMigrations.migrate9to10()) {
+                db.execSQL(sql);
+            }
+        }
+    };
+
     /**
      * Все миграции по порядку. Новая версия схемы без записи здесь приводит к исключению при
      * открытии БД (тихого стирания данных нет); цепочку без разрывов проверяет юнит-тест.
      */
-    static final Migration[] MIGRATIONS = {NETWORK_SUBJECT_IDS, TELEMETRY_NETWORK_KEY, ENROLLMENT_AND_SEQUENCES};
+    static final Migration[] MIGRATIONS = {NETWORK_SUBJECT_IDS, TELEMETRY_NETWORK_KEY, ENROLLMENT_AND_SEQUENCES,
+            COMMAND_FAIL_REASON};
 
     private static volatile AppDatabase INSTANCE;
 

@@ -1,12 +1,17 @@
 package com.example.mobile_embedded_system.ui;
 
+import android.Manifest;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.TextView;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.content.ContextCompat;
 import androidx.fragment.app.Fragment;
 
 import com.example.mobile_embedded_system.AppServices;
@@ -15,11 +20,14 @@ import com.example.mobile_embedded_system.R;
 import com.example.mobile_embedded_system.enroll.EnrollmentCodec;
 import com.example.mobile_embedded_system.enroll.EnrollmentManager;
 import com.example.mobile_embedded_system.enroll.EnrollmentRecord;
+import com.journeyapps.barcodescanner.ScanContract;
+import com.journeyapps.barcodescanner.ScanOptions;
 
 /**
  * Экран подключения: код от командира плюс секрет из 12 символов. Роль и userId приходят внутри кода, на экране
- * их не выбрать. Работает только со службами безопасности, ViewModel телеметрии здесь не создаётся: она
- * строится после успешного подключения.
+ * их не выбрать. Код можно ввести или считать камерой с QR командира; секрет всегда вводится вручную. Работает
+ * только со службами безопасности, ViewModel телеметрии здесь не создаётся: она строится после успешного
+ * подключения.
  */
 public class EnrollmentFragment extends Fragment {
 
@@ -28,6 +36,18 @@ public class EnrollmentFragment extends Fragment {
     private TextView textStatus;
     private TextView btnSubmit;
     private boolean working;
+
+    /** Результат сканирования: текст QR или null, если пользователь вернулся без кода. */
+    private final ActivityResultLauncher<ScanOptions> scanLauncher =
+            registerForActivityResult(new ScanContract(), result -> onScanned(result.getContents()));
+    private final ActivityResultLauncher<String> cameraPermission =
+            registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
+                if (granted) {
+                    launchScan();
+                } else {
+                    showInfo(R.string.enroll_scan_denied, true);
+                }
+            });
 
     public EnrollmentFragment() {
         super(R.layout.fragment_enrollment);
@@ -41,6 +61,62 @@ public class EnrollmentFragment extends Fragment {
         textStatus = view.findViewById(R.id.textEnrollStatus);
         btnSubmit = view.findViewById(R.id.btnEnrollSubmit);
         btnSubmit.setOnClickListener(v -> submit());
+        view.findViewById(R.id.btnEnrollScan).setOnClickListener(v -> startScan());
+    }
+
+    // ---- QR ----
+
+    private void startScan() {
+        if (working) {
+            return;
+        }
+        if (!requireContext().getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            showInfo(R.string.enroll_scan_no_camera, true);
+            return;
+        }
+        if (ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED) {
+            launchScan();
+        } else {
+            cameraPermission.launch(Manifest.permission.CAMERA);
+        }
+    }
+
+    private void launchScan() {
+        ScanOptions options = new ScanOptions();
+        options.setDesiredBarcodeFormats(ScanOptions.QR_CODE);
+        options.setPrompt(getString(R.string.enroll_scan_prompt));
+        options.setBeepEnabled(false);
+        options.setOrientationLocked(false);
+        options.setBarcodeImageEnabled(false);
+        try {
+            scanLauncher.launch(options);
+        } catch (RuntimeException e) {
+            showInfo(R.string.enroll_scan_no_camera, true);
+        }
+    }
+
+    /** Подставляет считанный код в поле; секрет остаётся ручным вводом. */
+    private void onScanned(@Nullable String contents) {
+        if (contents == null || !isAdded() || getView() == null) {
+            return;
+        }
+        String text = contents.trim();
+        if (text.startsWith(EnrollmentCodec.PREFIX) || text.startsWith(EnrollmentCodec.PREFIX_V2)) {
+            editCode.setText(text);
+            showInfo(R.string.enroll_scan_filled, false);
+            editSecret.requestFocus();
+        } else {
+            showInfo(R.string.enroll_scan_not_code, true);
+        }
+    }
+
+    private void showInfo(int messageRes, boolean error) {
+        if (!isAdded() || getView() == null) {
+            return;
+        }
+        textStatus.setTextColor(resolveColor(error ? R.attr.appStatusCritical : R.attr.appInk2));
+        textStatus.setText(messageRes);
     }
 
     private void submit() {

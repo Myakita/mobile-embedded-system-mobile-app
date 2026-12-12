@@ -24,8 +24,6 @@ import org.eclipse.paho.client.mqttv3.MqttMessage;
 import org.eclipse.paho.client.mqttv3.MqttTopic;
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.security.GeneralSecurityException;
 import java.util.Arrays;
 import java.util.Collections;
@@ -47,10 +45,13 @@ import javax.net.ssl.SSLContext;
  *
  * <p>Порядок обработки входящего кадра ({@link #processIncomingMessage}):
  * <ol>
- *   <li>длина и разбор конверта, расшифровка по паре (networkId, keyId) с пустым AAD;</li>
+ *   <li>длина и разбор конверта, расшифровка по паре (networkId, keyId): флаг {@code 0x01} с пустым AAD,
+ *       флаг {@code 0x03} с AAD из заголовка и хвоста реального топика ({@link EnvelopeAad});</li>
  *   <li>в защищённой сети ({@link #setProtectedNetwork}) открытый 54-байтный кадр отбрасывается;</li>
  *   <li>проверка версии/типа/TTL;</li>
  *   <li>COMMAND уходит в командную ветку ДО привязки и дедупликации;</li>
+ *   <li>ACK (телеметрия с битом {@code 0x40}) идёт отдельной веткой {@link #handleAck}: в БД телеметрии не пишется
+ *       и телеметрией не считается, получатель {@link AckListener};</li>
  *   <li>телеметрия: привязка устройства, и только потом ключ дедупликации, поэтому поддельный или
  *       непривязанный кадр не отравляет кэш дедупликации.</li>
  * </ol>
@@ -65,9 +66,9 @@ public class MqttTransportManager {
 
     public static final byte FLAG_ENCRYPTED = 0x01;
     private static final int DEDUP_CACHE_SIZE = 500;
-    private static final int ENVELOPE_HEADER_SIZE = 1 + 8;
-    private static final byte[] EMPTY_AAD = new byte[0];
     private static final int COMMAND_QOS = 1;
+    /** ACK идёт с QoS 1 (обычная телеметрия с QoS 0). */
+    private static final int ACK_QOS = 1;
 
     // Настройки сети (ТЗ §1.40) - динамически настраивается через setNetworkConfig
     private String networkId = "mesh-a";
@@ -99,6 +100,7 @@ public class MqttTransportManager {
 
     private volatile boolean protectedNetwork;
     private volatile CommandListener commandListener;
+    private volatile AckListener ackListener;
     private volatile ReplayGuard replayGuard;
     private volatile long ownSerial;
     private volatile boolean ownSerialSet;
@@ -106,6 +108,7 @@ public class MqttTransportManager {
     private volatile boolean commandKeyIdSet;
     private final Object commandLock = new Object();
     private final AtomicLong commandsAccepted = new AtomicLong();
+    private final AtomicLong acksReceived = new AtomicLong();
     private final Map<DropReason, AtomicLong> dropped = new ConcurrentHashMap<>();
 
     public interface ConnectionCallback {
@@ -117,6 +120,14 @@ public class MqttTransportManager {
     /** Получатель принятых бойцом команд. Исключение из метода означает «не принято»: отметка повтора не ставится. */
     public interface CommandListener {
         void onCommand(IncomingCommand command);
+    }
+
+    /**
+     * Получатель принятых ACK (командир). Вызывается на потоке MQTT-обратного вызова: долгую работу получатель
+     * переносит на свой поток. Исключение из метода логируется и кадр не откатывает.
+     */
+    public interface AckListener {
+        void onAck(IncomingAck ack);
     }
 
     /** Почему входящий кадр отброшен (кроме уже существующих счётчиков {@link PacketDiagnosticsModel}). */
@@ -132,7 +143,9 @@ public class MqttTransportManager {
         /** sequence команды не больше принятого ранее. */
         REPLAYED_COMMAND,
         /** Получатель команды выбросил исключение. */
-        LISTENER_FAILED
+        LISTENER_FAILED,
+        /** Кадр с обоими битами 0x40 (ACK) и 0x80 (CHECK_IN_RESPONSE): нарушение формата. */
+        MALFORMED_ACK
     }
 
     /**
@@ -176,6 +189,45 @@ public class MqttTransportManager {
         public double getLatitude() { return latitudeE7 / 1e7; }
         public double getLongitude() { return longitudeE7 / 1e7; }
         public long getSequence() { return sequence; }
+        /** Время Unix в секундах из кадра. */
+        public long getTimestampSec() { return timestampSec; }
+    }
+
+    /**
+     * Принятый ACK: подтверждение приказа от устройства или приложения бойца. Поля как в
+     * {@code protocol/spec/lmash-v1.md}: кто ответил, кому адресовано, какую команду и с каким результатом.
+     */
+    public static final class IncomingAck {
+        private final String networkId;
+        private final long fromSerial;
+        private final long fromUserId;
+        private final long destinationId;
+        private final long ackedSequence;
+        private final int result;
+        private final long timestampSec;
+
+        public IncomingAck(String networkId, long fromSerial, long fromUserId, long destinationId,
+                           long ackedSequence, int result, long timestampSec) {
+            this.networkId = networkId;
+            this.fromSerial = fromSerial;
+            this.fromUserId = fromUserId;
+            this.destinationId = destinationId;
+            this.ackedSequence = ackedSequence;
+            this.result = result;
+            this.timestampSec = timestampSec;
+        }
+
+        public String getNetworkId() { return networkId; }
+        /** deviceSerial отвечающего. */
+        public long getFromSerial() { return fromSerial; }
+        /** userId отвечающего. */
+        public long getFromUserId() { return fromUserId; }
+        /** userId источника подтверждаемой команды (командир). */
+        public long getDestinationId() { return destinationId; }
+        /** sequence подтверждаемой команды. */
+        public long getAckedSequence() { return ackedSequence; }
+        /** {@code LMashPayload.ACK_ACCEPTED}, {@code ACK_REJECTED} или {@code ACK_RECEIVED}. */
+        public int getResult() { return result; }
         /** Время Unix в секундах из кадра. */
         public long getTimestampSec() { return timestampSec; }
     }
@@ -242,6 +294,11 @@ public class MqttTransportManager {
     /** Получатель команд бойца; null отключает приём команд (счётчик команд растёт, дальше они не идут). */
     public void setCommandListener(CommandListener listener) {
         this.commandListener = listener;
+    }
+
+    /** Получатель ACK (командир); null: ACK принимаются и считаются, дальше не идут. */
+    public void setAckListener(AckListener listener) {
+        this.ackListener = listener;
     }
 
     /**
@@ -474,19 +531,12 @@ public class MqttTransportManager {
         byte[] unencryptedBytes = payloadBytes;
         boolean encrypted = false;
 
-        // Проверка конверта шифрования: [1 байт флагов (0x01 = ENCRYPTED)][8 байт keyId][IV + CipherText]
+        // Конверт: [флаг: 0x01 пустой AAD / 0x03 AAD с топиком][8 байт keyId][ivLen][IV + CipherText + тег]
         if (payloadBytes.length > LMashPayload.PAYLOAD_SIZE && (payloadBytes[0] & FLAG_ENCRYPTED) != 0) {
             try {
-                ByteBuffer bb = ByteBuffer.wrap(payloadBytes, 1, 8);
-                bb.order(ByteOrder.LITTLE_ENDIAN);
-                long keyId = bb.getLong();
-
-                byte[] encryptedBody = new byte[payloadBytes.length - ENVELOPE_HEADER_SIZE];
-                System.arraycopy(payloadBytes, ENVELOPE_HEADER_SIZE, encryptedBody, 0, encryptedBody.length);
-
-                unencryptedBytes = keyStoreManager.decrypt(netId, keyId, encryptedBody, EMPTY_AAD);
+                unencryptedBytes = EnvelopeAad.open(keyStoreManager, netId, payloadBytes, topic);
                 encrypted = true;
-                Log.d(TAG, "Успешно расшифрован пакет по keyId=" + keyId);
+                Log.d(TAG, "Успешно расшифрован пакет по keyId=" + EnvelopeAad.keyIdOf(payloadBytes));
             } catch (CryptoException ce) {
                 diagnosticsModel.incrementDecryptionErrors();
                 Log.e(TAG, "Ошибка расшифрования пакета (" + ce.getErrorCode().getDescription() + "): " + ce.getMessage());
@@ -520,6 +570,12 @@ public class MqttTransportManager {
             // Команды идут в свою ветку ДО привязки и дедупликации телеметрии
             if (payload.isCommand()) {
                 handleCommand(netId, payload, encrypted);
+                return;
+            }
+
+            // ACK: отдельная ветка, до обычной телеметрии (в БД телеметрии не пишется)
+            if (payload.isTelemetry() && (payload.getFlags() & LMashPayload.FLAG_ACK) != 0) {
+                handleAck(netId, payload);
                 return;
             }
 
@@ -575,6 +631,62 @@ public class MqttTransportManager {
                 Log.d(TAG, "Телеметрия сохранена от бойца [" + entity.userId + "], seq=" + entity.sequence);
             }
         });
+    }
+
+    /**
+     * Ветка ACK. Открытый ACK в защищённой сети сюда не доходит (он отброшен вместе с открытой телеметрией).
+     * Привязка устройства проверяется как у телеметрии (поддельный userId не годится); дедупликация по
+     * (serial, sequence) идёт в своём пространстве ключей: у ACK приложения счётчик sequence свой, и совпадение
+     * номера с телеметрией того же устройства не должно стоить кадра.
+     */
+    private void handleAck(String netId, LMashPayload payload) {
+        if ((payload.getFlags() & LMashPayload.FLAG_CHECK_IN_RESPONSE) != 0) {
+            drop(DropReason.MALFORMED_ACK, "ACK с битом CHECK_IN_RESPONSE, serial=" + payload.getDeviceSerial());
+            return;
+        }
+        if (ackListener == null) {
+            // Боец подписан на всё поддерево и видит чужие и собственные ACK: он их не разбирает, привязку не проверяет.
+            acksReceived.incrementAndGet();
+            Log.d(TAG, "ACK пропущен: получатель не задан (serial=" + payload.getDeviceSerial() + ")");
+            return;
+        }
+        String ackKey = "ack|" + TelemetryEntity.dedupKey(netId, payload.getDeviceSerial(), payload.getSequence());
+        synchronized (dedupCache) {
+            if (dedupCache.contains(ackKey)) {
+                diagnosticsModel.incrementDuplicatesDropped();
+                Log.d(TAG, "Отброшен дубликат ACK: " + ackKey);
+                return;
+            }
+        }
+        TelemetryRepository.BindingCheck binding =
+                repository.checkBinding(netId, payload.getDeviceSerial(), payload.getUserId());
+        if (binding != TelemetryRepository.BindingCheck.OK) {
+            diagnosticsModel.incrementBindingMismatchErrors();
+            Log.e(TAG, "ОШИБКА ПРИВЯЗКИ ACK (" + binding + "): устройство [" + payload.getDeviceSerial() +
+                    "], userId=" + payload.getUserId());
+            return;
+        }
+        synchronized (dedupCache) {
+            if (!dedupCache.add(ackKey)) {
+                diagnosticsModel.incrementDuplicatesDropped();
+                return;
+            }
+        }
+
+        acksReceived.incrementAndGet();
+        AckListener listener = ackListener;
+        if (listener == null) {
+            return;
+        }
+        IncomingAck ack = new IncomingAck(netId, payload.getDeviceSerial(), payload.getUserId(),
+                payload.getDestinationId(), payload.getAckedSequence(), (int) payload.getAckResult(),
+                payload.getTimestamp());
+        try {
+            listener.onAck(ack);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "Получатель ACK выбросил исключение, serial=" + payload.getDeviceSerial()
+                    + ", seq=" + payload.getAckedSequence(), e);
+        }
     }
 
     /**
@@ -655,6 +767,11 @@ public class MqttTransportManager {
     /** Сколько команд принято и передано получателю. */
     public long getCommandsAccepted() {
         return commandsAccepted.get();
+    }
+
+    /** Сколько ACK принято (после привязки и дедупликации), независимо от того, задан ли получатель. */
+    public long getAcksReceived() {
+        return acksReceived.get();
     }
 
     private TelemetryEntity convertToEntity(String netId, LMashPayload payload) {
@@ -760,8 +877,8 @@ public class MqttTransportManager {
     }
 
     /**
-     * Собирает топик и зашифрованный конверт {@code [0x01][keyId LE 8][ivLen][iv][шифротекст + тег]}.
-     * Без сети: отдельный шаг, чтобы формат можно было проверить без брокера.
+     * Собирает топик и зашифрованный конверт {@code [0x03][keyId LE 8][ivLen][iv][шифротекст + тег]} с AAD,
+     * привязанным к хвосту топика ({@link EnvelopeAad}). Без сети: отдельный шаг, чтобы формат можно было проверить без брокера.
      *
      * @throws IllegalArgumentException нет команды или серийного номера получателя
      * @throws CryptoException          keyId не задан, ключа нет или шифрование не удалось
@@ -790,16 +907,102 @@ public class MqttTransportManager {
         long sequence = commandSequencer.next(netId);
         LMashPayload payload = command.toLMashPayload(sequence, sourceId);
         payload.setDestinationId(destinationSerial);
-        byte[] encryptedBody = keyStoreManager.encrypt(netId, keyId, payload.toBytes(), EMPTY_AAD);
-
-        ByteBuffer envelope = ByteBuffer.allocate(ENVELOPE_HEADER_SIZE + encryptedBody.length);
-        envelope.order(ByteOrder.LITTLE_ENDIAN);
-        envelope.put(FLAG_ENCRYPTED);
-        envelope.putLong(keyId);
-        envelope.put(encryptedBody);
 
         String topic = MqttTopicBuilder.buildCommandPublishTopic(root, path, destinationSerial, sourceId);
-        return new OutboundCommand(topic, envelope.array(), sequence);
+        return new OutboundCommand(topic, EnvelopeAad.seal(keyStoreManager, netId, keyId, payload.toBytes(), topic),
+                sequence);
+    }
+
+    /**
+     * Публикация ACK на принятую команду (см. {@link #prepareAck}). Возврат true: брокер принял публикацию
+     * (клиент синхронный, QoS 1, вызов вернулся после PUBACK). Вызывать не с потока MQTT-обратного вызова и не с
+     * главного потока.
+     */
+    public boolean publishAck(IncomingCommand command, int result, long ownUserId) {
+        if (command == null) {
+            return false;
+        }
+        return publishAck(command.getSourceUserId(), command.getSequence(), result, ownUserId);
+    }
+
+    /**
+     * То же по userId командира и sequence подтверждаемой команды (когда исходного кадра под рукой уже нет:
+     * «Принял» нажато из журнала).
+     */
+    public boolean publishAck(long commanderUserId, long ackedSequence, int result, long ownUserId) {
+        MqttClient client = mqttClient;
+        if (client == null || !client.isConnected()) {
+            return false;
+        }
+
+        OutboundCommand outbound;
+        try {
+            outbound = prepareAck(commanderUserId, ackedSequence, result, ownUserId);
+        } catch (CommandSequencer.SequenceException e) {
+            Log.e(TAG, "ACK не отправлен: sequence недоступен (" + e.getReason() + ")");
+            return false;
+        } catch (CryptoException e) {
+            Log.e(TAG, "ACK не отправлен: ошибка шифрования (" + e.getErrorCode().getDescription() + ")");
+            return false;
+        } catch (IllegalArgumentException e) {
+            Log.e(TAG, "ACK не отправлен: " + e.getMessage());
+            return false;
+        }
+
+        try {
+            MqttMessage message = new MqttMessage(outbound.payload);
+            message.setQos(ACK_QOS);
+            message.setRetained(false);
+            client.publish(outbound.topic, message);
+            Log.i(TAG, "ACK отправлен в топик: " + outbound.topic + " (seq=" + outbound.sequence
+                    + ", acked=" + ackedSequence + ", result=" + result + ")");
+            return true;
+        } catch (Exception e) {
+            Log.e(TAG, "Ошибка отправки ACK", e);
+            return false;
+        }
+    }
+
+    /**
+     * Собирает ACK без сети: телеметрический топик {@code <root>/<path>/telemetry/to/<commanderUserId>/from/<ownSerial>}
+     * (путь собственный) и конверт {@code 0x03}. {@code sequence} берёт общий {@link CommandSequencer} и
+     * расходуется при каждой попытке; {@code deviceSerial} — собственный серийный номер.
+     *
+     * @throws IllegalArgumentException собственный серийный номер или userId командира не заданы, либо результат неизвестен
+     * @throws CryptoException          keyId не задан, ключа нет или шифрование не удалось
+     */
+    OutboundCommand prepareAck(long commanderUserId, long ackedSequence, int result, long ownUserId)
+            throws CryptoException {
+        if (!ownSerialSet) {
+            throw new IllegalArgumentException("не задан собственный серийный номер");
+        }
+        if (commanderUserId == 0L) {
+            throw new IllegalArgumentException("не указан userId командира");
+        }
+        if (result != LMashPayload.ACK_ACCEPTED && result != LMashPayload.ACK_REJECTED
+                && result != LMashPayload.ACK_RECEIVED) {
+            throw new IllegalArgumentException("неизвестный результат ACK: " + result);
+        }
+        if (!commandKeyIdSet) {
+            throw new CryptoException(CryptoErrorCode.UNKNOWN_KEY, "keyId сетевого ключа не задан");
+        }
+        final long keyId = commandKeyId;
+        final long serial = ownSerial;
+        final String netId;
+        final String root;
+        final String path;
+        synchronized (networkLock) {
+            netId = networkId;
+            root = networkRoot;
+            path = hierarchyPath;
+        }
+
+        long sequence = commandSequencer.next(netId);
+        LMashPayload payload = LMashPayload.createAck(sequence, System.currentTimeMillis() / 1000L, serial,
+                ownUserId, commanderUserId, ackedSequence, result);
+        String topic = MqttTopicBuilder.buildTelemetryPublishTopic(root, path, commanderUserId, serial);
+        return new OutboundCommand(topic, EnvelopeAad.seal(keyStoreManager, netId, keyId, payload.toBytes(), topic),
+                sequence);
     }
 
     /**
