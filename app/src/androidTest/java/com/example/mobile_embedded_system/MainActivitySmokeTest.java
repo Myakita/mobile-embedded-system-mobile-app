@@ -46,7 +46,7 @@ public class MainActivitySmokeTest {
 
         selectTab(R.id.usersFragment, R.id.recyclerUsers);
         selectTab(R.id.hierarchyFragment, R.id.recyclerHierarchy);
-        selectTab(R.id.devicesFragment, R.id.editDeviceSerial);
+        selectTab(R.id.devicesFragment, R.id.btnRegisterDevice);
         selectTab(R.id.settingsFragment, R.id.textMqttStatusBadge);
         selectTab(R.id.mapFragment, R.id.mapView);
     }
@@ -101,7 +101,7 @@ public class MainActivitySmokeTest {
             for (int i = 0; i < users.getChildCount(); i++) {
                 View row = users.getChildAt(i);
                 TextView vitals = row.findViewById(R.id.textUserVitals);
-                if (vitals != null && vitals.getText().toString().contains("BPM")
+                if (vitals != null && vitals.getText().toString().contains("уд/мин")
                         && vitals.getText().toString().contains("°C")) {
                     vitalsVisible = true;
                     break;
