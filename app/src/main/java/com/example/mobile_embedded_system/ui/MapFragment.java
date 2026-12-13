@@ -22,6 +22,7 @@ import android.util.TypedValue;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.EditText;
 import android.widget.TextView;
 import android.widget.LinearLayout;
 
@@ -49,6 +50,8 @@ import com.example.mobile_embedded_system.domain.TacticalStatusEvaluator;
 import com.example.mobile_embedded_system.domain.TacticalViewPolicy;
 import com.example.mobile_embedded_system.domain.TacticalWaypointManager;
 import com.example.mobile_embedded_system.domain.Waypoint;
+import com.example.mobile_embedded_system.transport.DirectConnectionManager;
+import com.example.mobile_embedded_system.transport.DirectEndpoint;
 import com.example.mobile_embedded_system.transport.StandBrokerConfig;
 import com.example.mobile_embedded_system.ui.TelemetryViewModel;
 
@@ -285,7 +288,7 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
             LinkModePolicy.TapAction action = LinkModePolicy.onBadgeTap(
                     viewModel.getLinkMode().getValue(), viewModel.getConnectionState().getValue());
             if (action == LinkModePolicy.TapAction.START_MQTT) {
-                startMqtt();
+                showLinkChoiceDialog();
             } else {
                 viewModel.startMockMode();
             }
@@ -328,6 +331,37 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
                 Toast.makeText(requireContext(), R.string.map_no_broker, Toast.LENGTH_LONG).show();
             }
         }
+    }
+
+    /** Выбор канала по нажатию на бейдж: эфир (MQTT) или прямое Wi-Fi к устройству. */
+    private void showLinkChoiceDialog() {
+        new AlertDialog.Builder(requireContext())
+                .setItems(new String[]{"Эфир (MQTT)", "Прямое Wi-Fi (устройство)"}, (dialog, selected) -> {
+                    if (selected == 0) {
+                        startMqtt();
+                    } else {
+                        showDirectWifiDialog();
+                    }
+                }).show();
+    }
+
+    /** Адрес Edge-терминала для прямого Wi-Fi: host:port или host (порт по умолчанию). */
+    private void showDirectWifiDialog() {
+        EditText input = new EditText(requireContext());
+        input.setSingleLine(true);
+        input.setText(DirectConnectionManager.DEFAULT_EDGE_HOST + ":" + DirectConnectionManager.DEFAULT_EDGE_PORT);
+        new AlertDialog.Builder(requireContext())
+                .setView(input)
+                .setPositiveButton("Подключить", (dialog, which) -> {
+                    try {
+                        DirectEndpoint endpoint = DirectEndpoint.parse(input.getText().toString());
+                        viewModel.startDirectWifiMode(endpoint.getHost(), endpoint.getPort());
+                    } catch (IllegalArgumentException e) {
+                        Toast.makeText(requireContext(), e.getMessage(), Toast.LENGTH_LONG).show();
+                    }
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
     }
 
     /**
