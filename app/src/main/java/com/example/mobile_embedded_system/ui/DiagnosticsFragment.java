@@ -16,6 +16,7 @@ import com.example.mobile_embedded_system.MainActivity;
 import com.example.mobile_embedded_system.R;
 import com.example.mobile_embedded_system.data.local.TelemetryEntity;
 import com.example.mobile_embedded_system.data.model.PacketDiagnosticsModel;
+import com.example.mobile_embedded_system.security.CryptoErrorCode;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -42,6 +43,7 @@ public class DiagnosticsFragment extends Fragment {
     private TextView textStatCommand;
     private TextView textStatDuplicates;
     private TextView textStatCryptoErrors;
+    private TextView textDiagCryptoBreakdown;
     private TextView textStatMalformed;
 
     private TextView[] unitButtons;
@@ -83,6 +85,7 @@ public class DiagnosticsFragment extends Fragment {
         textStatCommand = view.findViewById(R.id.textStatCommand);
         textStatDuplicates = view.findViewById(R.id.textStatDuplicates);
         textStatCryptoErrors = view.findViewById(R.id.textStatCryptoErrors);
+        textDiagCryptoBreakdown = view.findViewById(R.id.textDiagCryptoBreakdown);
         textStatMalformed = view.findViewById(R.id.textStatMalformed);
 
         unitButtons = new TextView[] {
@@ -217,6 +220,11 @@ public class DiagnosticsFragment extends Fragment {
         textStatCommand.setText(String.valueOf(model.getCommandPacketsCount()));
         textStatDuplicates.setText(String.valueOf(model.getDuplicatesDroppedCount()));
         textStatCryptoErrors.setText(String.valueOf(model.getDecryptionErrorsCount()));
+        textDiagCryptoBreakdown.setText(getString(R.string.diag_crypto_breakdown,
+                model.getCryptoErrorCount(CryptoErrorCode.UNKNOWN_KEY),
+                model.getCryptoErrorCount(CryptoErrorCode.AUTHENTICATION_FAILED),
+                model.getCryptoErrorCount(CryptoErrorCode.DECRYPTION_FAILED),
+                model.getCryptoErrorCount(CryptoErrorCode.UNSUPPORTED_CRYPTO)));
         textStatMalformed.setText(String.valueOf(model.getMalformedPacketsCount()));
     }
 

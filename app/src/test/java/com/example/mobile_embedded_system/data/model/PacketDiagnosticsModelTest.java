@@ -2,6 +2,8 @@ package com.example.mobile_embedded_system.data.model;
 
 import static org.junit.Assert.assertEquals;
 
+import com.example.mobile_embedded_system.security.CryptoErrorCode;
+
 import org.junit.Test;
 
 /**
@@ -74,5 +76,53 @@ public class PacketDiagnosticsModelTest {
         assertEquals("tcp://test.broker:1883", model.getBrokerUrl());
         assertEquals("ПОДКЛЮЧЕНО", model.getConnectionState());
         assertEquals("mesh-a/#", model.getActiveSubscriptionTopic());
+    }
+
+    @Test
+    public void recordCryptoErrorCountsOnlyItsOwnClass() {
+        for (CryptoErrorCode code : CryptoErrorCode.values()) {
+            PacketDiagnosticsModel model = new PacketDiagnosticsModel();
+
+            model.recordCryptoError(code);
+
+            for (CryptoErrorCode other : CryptoErrorCode.values()) {
+                long expected = other == code ? 1L : 0L;
+                assertEquals("класс " + other + " после записи " + code,
+                        expected, model.getCryptoErrorCount(other));
+            }
+        }
+    }
+
+    @Test
+    public void totalDecryptionErrorsIsSumOfClasses() {
+        PacketDiagnosticsModel model = new PacketDiagnosticsModel();
+
+        model.recordCryptoError(CryptoErrorCode.UNKNOWN_KEY);
+        model.recordCryptoError(CryptoErrorCode.UNKNOWN_KEY);
+        model.recordCryptoError(CryptoErrorCode.AUTHENTICATION_FAILED);
+        model.recordCryptoError(CryptoErrorCode.DECRYPTION_FAILED);
+        model.recordCryptoError(CryptoErrorCode.UNSUPPORTED_CRYPTO);
+
+        long sum = 0L;
+        for (CryptoErrorCode code : CryptoErrorCode.values()) {
+            sum += model.getCryptoErrorCount(code);
+        }
+        assertEquals(5L, model.getDecryptionErrorsCount());
+        assertEquals(sum, model.getDecryptionErrorsCount());
+    }
+
+    @Test
+    public void resetCountersClearsTotalAndClassCounters() {
+        PacketDiagnosticsModel model = new PacketDiagnosticsModel();
+        for (CryptoErrorCode code : CryptoErrorCode.values()) {
+            model.recordCryptoError(code);
+        }
+
+        model.resetCounters();
+
+        assertEquals(0L, model.getDecryptionErrorsCount());
+        for (CryptoErrorCode code : CryptoErrorCode.values()) {
+            assertEquals(0L, model.getCryptoErrorCount(code));
+        }
     }
 }

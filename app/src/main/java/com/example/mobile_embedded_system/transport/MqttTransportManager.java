@@ -591,7 +591,7 @@ public class MqttTransportManager {
                 encrypted = true;
                 Log.d(TAG, "Успешно расшифрован пакет по keyId=" + EnvelopeAad.keyIdOf(payloadBytes));
             } catch (CryptoException ce) {
-                diagnosticsModel.incrementDecryptionErrors();
+                diagnosticsModel.recordCryptoError(ce.getErrorCode());
                 Log.e(TAG, "Ошибка расшифрования пакета (" + ce.getErrorCode().getDescription() + "): " + ce.getMessage());
                 return;
             } catch (Exception e) {

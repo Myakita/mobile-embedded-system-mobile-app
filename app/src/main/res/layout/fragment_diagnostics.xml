@@ -227,6 +227,15 @@
                         android:textSize="16sp" />
                 </LinearLayout>
             </LinearLayout>
+
+            <TextView
+                android:id="@+id/textDiagCryptoBreakdown"
+                style="@style/Text.Label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="НЕТ КЛЮЧА: 0 · НАРУШЕНА ЦЕЛОСТНОСТЬ: 0 · ОШИБКА РАСШИФРОВАНИЯ: 0 · НЕПОДДЕРЖИВАЕМЫЙ АЛГОРИТМ: 0"
+                android:textColor="?attr/appStatusCritical" />
         </LinearLayout>
 
         <!-- 3. Диагностика Участника (§21.1.101) -->

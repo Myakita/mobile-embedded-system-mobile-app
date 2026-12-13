@@ -303,7 +303,7 @@ public class DirectConnectionManager {
             plain = keyStoreManager.decrypt(networkRoot, keyId, encrypted, EMPTY_AAD);
             Log.d(TAG, "Прямой пакет успешно расшифрован по keyId=" + keyId);
         } catch (CryptoException ce) {
-            diagnosticsModel.incrementDecryptionErrors();
+            diagnosticsModel.recordCryptoError(ce.getErrorCode());
             Log.e(TAG, "Ошибка расшифрования прямого пакета: " + ce.getMessage());
             return toDirectError(ce);
         } catch (RuntimeException e) {

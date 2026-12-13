@@ -11,6 +11,7 @@
     <string name="diag_stat_command">КОМАНДЫ</string>
     <string name="diag_stat_duplicates">ДУБЛИ (ОТБРОШЕНО)</string>
     <string name="diag_stat_crypto_errors">ОШИБКИ ШИФРОВАНИЯ</string>
+    <string name="diag_crypto_breakdown">НЕТ КЛЮЧА: %1$d · НАРУШЕНА ЦЕЛОСТНОСТЬ: %2$d · ОШИБКА РАСШИФРОВАНИЯ: %3$d · НЕПОДДЕРЖИВАЕМЫЙ АЛГОРИТМ: %4$d</string>
     <string name="diag_device_serial_empty">СЕРИЙНЫЙ № УСТРОЙСТВА: --</string>
     <string name="diag_last_sequence_empty">ПОСЛЕДНИЙ НОМЕР ПАКЕТА: --</string>
     <string name="diag_last_timestamp_empty">ПОСЛЕДНЯЯ МЕТКА ВРЕМЕНИ: --</string>

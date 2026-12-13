@@ -1,5 +1,9 @@
 package com.example.mobile_embedded_system.data.model;
 
+import com.example.mobile_embedded_system.security.CryptoErrorCode;
+
+import java.util.EnumMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -17,6 +21,9 @@ public class PacketDiagnosticsModel {
     private final AtomicLong bindingMismatchErrorsCount = new AtomicLong(0L);
     private final AtomicLong directWifiPacketsCount = new AtomicLong(0L);
 
+    // Ошибки шифрования по классам; общий decryptionErrorsCount считается отдельно (§14, MVP §12.66)
+    private final Map<CryptoErrorCode, AtomicLong> cryptoErrorCounts = new EnumMap<>(CryptoErrorCode.class);
+
     // Состояние соединения (§1.99, AC-07)
     private String brokerUrl = "";
     private String connectionState = "ОТКЛЮЧЕНО";
@@ -24,6 +31,9 @@ public class PacketDiagnosticsModel {
     private String activeSubscriptionTopic = "mesh-a/7F10/21A0/#";
 
     public PacketDiagnosticsModel() {
+        for (CryptoErrorCode code : CryptoErrorCode.values()) {
+            cryptoErrorCounts.put(code, new AtomicLong(0L));
+        }
     }
 
     public void incrementTotalPackets() { totalPacketsReceived.incrementAndGet(); }
@@ -31,6 +41,15 @@ public class PacketDiagnosticsModel {
     public void incrementCommandPackets() { commandPacketsCount.incrementAndGet(); }
     public void incrementDuplicatesDropped() { duplicatesDroppedCount.incrementAndGet(); }
     public void incrementDecryptionErrors() { decryptionErrorsCount.incrementAndGet(); }
+
+    /** Считает ошибку шифрования: общий счётчик и счётчик своего класса. */
+    public void recordCryptoError(CryptoErrorCode code) {
+        decryptionErrorsCount.incrementAndGet();
+        if (code != null) {
+            cryptoErrorCounts.get(code).incrementAndGet();
+        }
+    }
+
     public void incrementMalformedPackets() { malformedPacketsCount.incrementAndGet(); }
     public void incrementBindingMismatchErrors() { bindingMismatchErrorsCount.incrementAndGet(); }
     public void incrementDirectWifiPackets() { directWifiPacketsCount.incrementAndGet(); }
@@ -44,6 +63,9 @@ public class PacketDiagnosticsModel {
         malformedPacketsCount.set(0L);
         bindingMismatchErrorsCount.set(0L);
         directWifiPacketsCount.set(0L);
+        for (AtomicLong counter : cryptoErrorCounts.values()) {
+            counter.set(0L);
+        }
     }
 
     public long getTotalPacketsReceived() { return totalPacketsReceived.get(); }
@@ -51,6 +73,7 @@ public class PacketDiagnosticsModel {
     public long getCommandPacketsCount() { return commandPacketsCount.get(); }
     public long getDuplicatesDroppedCount() { return duplicatesDroppedCount.get(); }
     public long getDecryptionErrorsCount() { return decryptionErrorsCount.get(); }
+    public long getCryptoErrorCount(CryptoErrorCode code) { return cryptoErrorCounts.get(code).get(); }
     public long getMalformedPacketsCount() { return malformedPacketsCount.get(); }
     public long getBindingMismatchErrorsCount() { return bindingMismatchErrorsCount.get(); }
     public long getDirectWifiPacketsCount() { return directWifiPacketsCount.get(); }
