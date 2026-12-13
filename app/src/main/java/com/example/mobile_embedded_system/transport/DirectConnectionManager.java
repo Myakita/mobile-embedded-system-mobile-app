@@ -417,23 +417,27 @@ public class DirectConnectionManager {
      * Прямая передача тактической команды на Edge-устройство через открытый сокет (US-11, AC-07.1).
      * Шифрует ключом, заданным через {@link #setCommandKeyId}; пока он не задан, не отправляет ничего
      * (открытый LMash по прямому каналу запрещён) и возвращает false.
+     *
+     * @param destinationSerial серийный номер устройства бойца: он идёт в destinationId кадра, как и в команде по MQTT
+     *                          ({@code MqttTransportManager#prepareCommand}); Edge отбрасывает команду с чужим адресатом
      */
-    public synchronized boolean sendCommandDirect(TacticalCommand command, long sourceId) {
+    public synchronized boolean sendCommandDirect(TacticalCommand command, long sourceId, long destinationSerial) {
         if (!commandKeyIdSet) {
             Log.w(TAG, "Команда не отправлена: keyId сетевого ключа не задан");
             return false;
         }
-        return sendCommandDirect(command, sourceId, commandKeyId);
+        return sendCommandDirect(command, sourceId, destinationSerial, commandKeyId);
     }
 
-    /** Как {@link #sendCommandDirect(TacticalCommand, long)}, но с явным keyId; шифрование всегда включено. */
-    public synchronized boolean sendCommandDirect(TacticalCommand command, long sourceId, long keyId) {
+    /** Как {@link #sendCommandDirect(TacticalCommand, long, long)}, но с явным keyId; шифрование всегда включено. */
+    public synchronized boolean sendCommandDirect(TacticalCommand command, long sourceId, long destinationSerial,
+                                                  long keyId) {
         if (!isConnected() || outStream == null) {
             return false;
         }
 
         try {
-            byte[] frame = buildCommandFrame(command, sourceId, keyId);
+            byte[] frame = buildCommandFrame(command, sourceId, destinationSerial, keyId);
             outStream.write(frame);
             outStream.flush();
             Log.i(TAG, "Команда успешно передана напрямую в сокет Edge (type=" + command.getCommandType() + ")");
@@ -449,13 +453,19 @@ public class DirectConnectionManager {
      * {@code [0x01][keyId LE 8][ivLen][iv][шифротекст + тег]}, ключ сети — (текущая сеть, keyId), AAD пуст.
      * Номер sequence берёт {@link CommandSequencer}: каждый вызов расходует один номер.
      *
+     * @throws IllegalArgumentException          если серийный номер получателя не задан (0)
      * @throws CommandSequencer.SequenceException если номер выдать нельзя
      * @throws CryptoException                    если нет ключа или шифрование не удалось
      */
-    public synchronized byte[] buildCommandFrame(TacticalCommand command, long sourceId, long keyId)
-            throws CryptoException {
+    public synchronized byte[] buildCommandFrame(TacticalCommand command, long sourceId, long destinationSerial,
+                                                 long keyId) throws CryptoException {
+        if (destinationSerial == 0L) {
+            throw new IllegalArgumentException("не указан серийный номер получателя");
+        }
         long seq = commandSequencer.next(networkRoot);
-        byte[] plain = command.toLMashPayload(seq, sourceId).toBytes();
+        LMashPayload payload = command.toLMashPayload(seq, sourceId);
+        payload.setDestinationId(destinationSerial);
+        byte[] plain = payload.toBytes();
         byte[] encrypted = keyStoreManager.encrypt(networkRoot, keyId, plain, EMPTY_AAD);
         byte[] body = buildEnvelope(keyId, encrypted);
         if (body.length != ENVELOPE_SIZE) {

@@ -66,6 +66,7 @@ public class DirectConnectionManagerTest {
 
     private static final String NET = "mesh-a";
     private static final long KEY_ID = 0x55AABBCCDDEEFF00L;
+    private static final long DEVICE = 430572065L;
     private static final byte[] NO_AAD = new byte[0];
     private static final int ENVELOPE = DirectConnectionManager.ENVELOPE_SIZE;
 
@@ -562,12 +563,12 @@ public class DirectConnectionManagerTest {
             TacticalCommand command = TacticalCommand.createCheckIn(1003L);
 
             // keyId не задан: открытый LMash не уходит, номер не расходуется
-            assertFalse(directManager.sendCommandDirect(command, 42L));
+            assertFalse(directManager.sendCommandDirect(command, 42L, DEVICE));
             assertEquals(0L, sequenceStore.lastOutbound(NET));
 
             directManager.setCommandKeyId(KEY_ID);
-            assertTrue(directManager.sendCommandDirect(command, 42L));
-            assertTrue(directManager.sendCommandDirect(command, 42L));
+            assertTrue(directManager.sendCommandDirect(command, 42L, DEVICE));
+            assertTrue(directManager.sendCommandDirect(command, 42L, DEVICE));
 
             byte[] stream = new byte[2 * (2 + ENVELOPE)];
             in.readFully(stream);
@@ -585,6 +586,8 @@ public class DirectConnectionManagerTest {
                 LMashPayload payload = LMashPayload.fromBytes(plain);
                 assertTrue(payload.isCommand());
                 assertEquals(LMashPayload.CMD_CHECK_IN, payload.getCommandType());
+                assertEquals("Edge сверяет адресата с серийным номером устройства, а не с номером бойца",
+                        DEVICE, payload.getDestinationId());
                 sequences[i] = payload.getSequence();
             }
             assertEquals(1L, sequences[0]);
@@ -598,11 +601,11 @@ public class DirectConnectionManagerTest {
     public void commandIsNotSentWithoutConnectionAndSequenceExhaustionFailsClosed() throws Exception {
         TacticalCommand command = TacticalCommand.createReturn(1003L);
         directManager.setCommandKeyId(KEY_ID);
-        assertFalse(directManager.sendCommandDirect(command, 42L));
+        assertFalse(directManager.sendCommandDirect(command, 42L, DEVICE));
 
         sequenceStore.setLastOutbound(NET, CommandSequencer.MAX_SEQUENCE);
         try {
-            directManager.buildCommandFrame(command, 42L, KEY_ID);
+            directManager.buildCommandFrame(command, 42L, DEVICE, KEY_ID);
             fail("ожидалось SEQUENCE_EXHAUSTED");
         } catch (CommandSequencer.SequenceException e) {
             assertEquals(CommandSequencer.Reason.SEQUENCE_EXHAUSTED, e.getReason());
@@ -610,9 +613,20 @@ public class DirectConnectionManagerTest {
     }
 
     @Test
+    public void commandWithoutDeviceSerialIsNotBuiltAndSpendsNoSequence() throws Exception {
+        directManager.setCommandKeyId(KEY_ID);
+        try {
+            directManager.buildCommandFrame(TacticalCommand.createCheckIn(1003L), 42L, 0L, KEY_ID);
+            fail("ожидалось IllegalArgumentException");
+        } catch (IllegalArgumentException expected) {
+            assertEquals(0L, sequenceStore.lastOutbound(NET));
+        }
+    }
+
+    @Test
     public void commandWithUnknownKeyIsNotBuiltAsPlaintext() throws Exception {
         try {
-            directManager.buildCommandFrame(TacticalCommand.createCheckIn(1003L), 42L, 12345L);
+            directManager.buildCommandFrame(TacticalCommand.createCheckIn(1003L), 42L, DEVICE, 12345L);
             fail("ожидалась CryptoException UNKNOWN_KEY");
         } catch (CryptoException e) {
             assertEquals(CryptoErrorCode.UNKNOWN_KEY, e.getErrorCode());

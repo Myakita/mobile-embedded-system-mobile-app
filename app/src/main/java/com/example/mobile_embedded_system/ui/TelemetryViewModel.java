@@ -1001,7 +1001,7 @@ public class TelemetryViewModel extends AndroidViewModel {
         boolean sent = false;
         // токен стирания по прямому каналу не ходит: WIPE только через MQTT (прямой канал не менялся)
         if (command.getCommandType() != LMashPayload.CMD_WIPE && directTransport.isConnected()) {
-            sent |= directTransport.sendCommandDirect(command, selfUserId);
+            sent |= directTransport.sendCommandDirect(command, selfUserId, serial);
         }
         if (mqttTransport.isConnected()) {
             sent |= mqttTransport.publishCommand(command, selfUserId, serial);
