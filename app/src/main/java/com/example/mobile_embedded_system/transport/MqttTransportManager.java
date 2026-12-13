@@ -102,6 +102,8 @@ public class MqttTransportManager {
     );
     private MqttClient mqttClient;
     private boolean isConnecting = false;
+    /** Растёт при каждом connect/disconnect: повторы первого подключения старой попытки на этом останавливаются. */
+    private volatile long connectEpoch;
 
     private volatile boolean protectedNetwork;
     private volatile CommandListener commandListener;
@@ -428,67 +430,79 @@ public class MqttTransportManager {
         isConnecting = true;
 
         final long generation = networkGeneration;
+        final long epoch = ++connectEpoch;
         new Thread(() -> {
             try {
-                disconnectInternal();
-                mqttClient = new MqttClient(brokerUrl, clientId, new MemoryPersistence());
                 MqttConnectOptions options = buildConnectOptions(security);
                 Log.i(TAG, "TLS 1.2 с проверкой имени хоста для подключения к: " + brokerUrl);
-
-                mqttClient.setCallback(new MqttCallbackExtended() {
-                    @Override
-                    public void connectComplete(boolean reconnect, String serverURI) {
-                        if (generation != networkGeneration) return;
-                        Log.i(TAG, "MQTT подключен к: " + serverURI + " (reconnect=" + reconnect + ")");
-                        diagnosticsModel.setConnectionState("ПОДКЛЮЧЕНО");
-                        diagnosticsModel.setLastReconnectTimestampMs(System.currentTimeMillis());
-                        diagnosticsModel.setBrokerUrl(serverURI);
-                        diagnosticsModel.setActiveSubscriptionTopic(MqttTopicBuilder.buildSubtreeSubscriptionTopic(networkRoot, hierarchyPath));
-                        subscribeToTelemetry();
-                        subscribeToOwnCommands();
-                        if (callback != null) callback.onConnected();
-                    }
-
-                    @Override
-                    public void connectionLost(Throwable cause) {
-                        if (generation != networkGeneration) return;
-                        Log.w(TAG, "MQTT связь потеряна: " + (cause != null ? cause.getMessage() : "unknown"));
-                        diagnosticsModel.setConnectionState("ОТКЛЮЧЕНО");
-                        if (callback != null) callback.onDisconnected(cause != null ? cause.getMessage() : "Соединение разорвано");
-                    }
-
-                    @Override
-                    public void messageArrived(String topic, MqttMessage message) {
-                        synchronized (networkLock) {
-                            if (generation != networkGeneration) return;
-                            if (isTopicSubscribed(topic)) {
-                                processIncomingMessage(topic, message.getPayload());
-                            } else {
-                                Log.w(TAG, "Топик вне наших подписок, кадр отброшен: " + topic);
-                            }
-                        }
-                    }
-
-                    @Override
-                    public void deliveryComplete(IMqttDeliveryToken token) {
-                        // QoS 1: брокер вернул PUBACK, то есть команда ОТПРАВЛЕНА (DISPATCHED), а не доставлена
-                        // бойцу: о приёме бойцом скажет только его ответ.
-                        Log.d(TAG, "Публикация принята брокером (PUBACK)");
-                    }
-                });
-
-                mqttClient.connect(options);
-
+                // F-4: автопереподключение Paho включается только после первого успеха, поэтому первое
+                // подключение к брокеру, который ещё не готов, повторяем сами.
+                ConnectRetry.run(() -> connectOnce(brokerUrl, clientId, options, generation, callback),
+                        ConnectRetry.MAX_ATTEMPTS, ConnectRetry.FIRST_DELAY_MS, ConnectRetry.MAX_DELAY_MS,
+                        () -> epoch != connectEpoch, Thread::sleep);
             } catch (MqttException e) {
                 Log.e(TAG, "Ошибка подключения к брокеру MQTT: " + e.getMessage(), e);
-                if (callback != null) callback.onError("Сбой MQTT: " + e.getReasonCode());
+                if (epoch == connectEpoch && callback != null) callback.onError("Сбой MQTT: " + e.getReasonCode());
             } catch (Throwable t) {
                 Log.e(TAG, "Непредвиденная ошибка подключения: " + t.getMessage(), t);
-                if (callback != null) callback.onError("Ошибка подключения: " + t.getMessage());
+                if (epoch == connectEpoch && callback != null) callback.onError("Ошибка подключения: " + t.getMessage());
             } finally {
-                isConnecting = false;
+                synchronized (MqttTransportManager.this) {
+                    if (epoch == connectEpoch) isConnecting = false;
+                }
             }
         }).start();
+    }
+
+    /** Одна попытка подключения: новый клиент с колбэками и {@code connect}; прежний клиент закрывается. */
+    private void connectOnce(String brokerUrl, String clientId, MqttConnectOptions options, long generation,
+                             ConnectionCallback callback) throws MqttException {
+        disconnectInternal();
+        mqttClient = new MqttClient(brokerUrl, clientId, new MemoryPersistence());
+
+        mqttClient.setCallback(new MqttCallbackExtended() {
+            @Override
+            public void connectComplete(boolean reconnect, String serverURI) {
+                if (generation != networkGeneration) return;
+                Log.i(TAG, "MQTT подключен к: " + serverURI + " (reconnect=" + reconnect + ")");
+                diagnosticsModel.setConnectionState("ПОДКЛЮЧЕНО");
+                diagnosticsModel.setLastReconnectTimestampMs(System.currentTimeMillis());
+                diagnosticsModel.setBrokerUrl(serverURI);
+                diagnosticsModel.setActiveSubscriptionTopic(MqttTopicBuilder.buildSubtreeSubscriptionTopic(networkRoot, hierarchyPath));
+                subscribeToTelemetry();
+                subscribeToOwnCommands();
+                if (callback != null) callback.onConnected();
+            }
+
+            @Override
+            public void connectionLost(Throwable cause) {
+                if (generation != networkGeneration) return;
+                Log.w(TAG, "MQTT связь потеряна: " + (cause != null ? cause.getMessage() : "unknown"));
+                diagnosticsModel.setConnectionState("ОТКЛЮЧЕНО");
+                if (callback != null) callback.onDisconnected(cause != null ? cause.getMessage() : "Соединение разорвано");
+            }
+
+            @Override
+            public void messageArrived(String topic, MqttMessage message) {
+                synchronized (networkLock) {
+                    if (generation != networkGeneration) return;
+                    if (isTopicSubscribed(topic)) {
+                        processIncomingMessage(topic, message.getPayload());
+                    } else {
+                        Log.w(TAG, "Топик вне наших подписок, кадр отброшен: " + topic);
+                    }
+                }
+            }
+
+            @Override
+            public void deliveryComplete(IMqttDeliveryToken token) {
+                // QoS 1: брокер вернул PUBACK, то есть команда ОТПРАВЛЕНА (DISPATCHED), а не доставлена
+                // бойцу: о приёме бойцом скажет только его ответ.
+                Log.d(TAG, "Публикация принята брокером (PUBACK)");
+            }
+        });
+
+        mqttClient.connect(options);
     }
 
     /**
@@ -903,6 +917,7 @@ public class MqttTransportManager {
     }
 
     public synchronized void disconnect() {
+        connectEpoch++;
         disconnectInternal();
         isConnecting = false;
     }
