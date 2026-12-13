@@ -329,6 +329,7 @@ public class TelemetryViewModel extends AndroidViewModel {
             loadIncomingOrdersFromJournal(netId);
         } else if (role == Role.COMMANDER) {
             mqttTransport.setAckListener(this::onAck);
+            mqttTransport.setCheckInResponseListener(this::onCheckInResponse);
             // Конфигурация устройств (K-4): клиент в топиках - серийный номер из подключения, а не userId
             Long clientSerial = com.example.mobile_embedded_system.data.DeviceSerial.parse(enrollment.getSerial());
             if (clientSerial != null) {
@@ -1208,6 +1209,25 @@ public class TelemetryViewModel extends AndroidViewModel {
             if (outcome != OutgoingOrders.AckOutcome.APPLIED) {
                 Log.d("TelemetryVM", "ACK не применён (" + outcome + "): serial=" + ack.getFromSerial()
                         + ", acked=" + ack.getAckedSequence() + ", result=" + ack.getResult());
+            }
+        });
+    }
+
+    /**
+     * Ответ устройства на CHECK_IN, уже сохранённый в БД (поток MQTT-обратного вызова): обработка уходит на поток
+     * репозитория. Обрабатывает только командир.
+     */
+    private void onCheckInResponse(String netId, long deviceSerial, long sequence) {
+        java.util.concurrent.ExecutorService executor = repository.getExecutorService();
+        if (repository.getCommandDao() == null || executor == null || executor.isShutdown()) {
+            return;
+        }
+        final boolean commander = isEnrolled() && role == Role.COMMANDER;
+        executor.execute(() -> {
+            OutgoingOrders.ResponseOutcome outcome = outgoingOrders.onCheckInResponse(netId, deviceSerial, commander);
+            if (outcome != OutgoingOrders.ResponseOutcome.APPLIED) {
+                Log.d("TelemetryVM", "Ответ на CHECK_IN не применён (" + outcome + "): serial=" + deviceSerial
+                        + ", seq=" + sequence);
             }
         });
     }

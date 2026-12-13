@@ -32,6 +32,17 @@ public final class OutgoingOrders {
 
     public static final String REASON_NO_RESPONSE = "нет ответа";
     public static final String REASON_NO_DECISION = "нет решения бойца";
+    public static final String REASON_DEVICE_RESPONSE = "ответ устройства";
+
+    /** Что стало с ответом устройства на CHECK_IN. */
+    public enum ResponseOutcome {
+        /** Старшая неподтверждённая CHECK_IN переведена в ACKNOWLEDGED. */
+        APPLIED,
+        /** Ответ принял не командир: засчитывать нечему. */
+        NOT_COMMANDER,
+        /** К этому устройству нет неподтверждённой CHECK_IN (или статус не удалось изменить). */
+        NO_PENDING_CHECK_IN
+    }
 
     /** Что стало с принятым ACK. */
     public enum AckOutcome {
@@ -138,6 +149,60 @@ public final class OutgoingOrders {
             }
         }
         return null;
+    }
+
+    /**
+     * Ответ устройства на CHECK_IN (внеочередная телеметрия от него): засчитывается самой старой неподтверждённой
+     * CHECK_IN к этому устройству (protocol/spec/lmash-v1.md, «Подтверждение приказа»).
+     *
+     * @param fromSerial серийный номер устройства, приславшего телеметрию
+     * @param commander  владелец приложения командир: другие роли ответы не обрабатывают
+     */
+    public ResponseOutcome onCheckInResponse(String networkId, long fromSerial, boolean commander) {
+        if (!commander) {
+            return ResponseOutcome.NOT_COMMANDER;
+        }
+        CommandEntity oldest = oldestPendingCheckIn(networkId, fromSerial);
+        if (oldest == null) {
+            return ResponseOutcome.NO_PENDING_CHECK_IN;
+        }
+        if (dao.updateStatusWithReason(oldest.id, CommandStatus.ACKNOWLEDGED.name(), REASON_DEVICE_RESPONSE) <= 0) {
+            return ResponseOutcome.NO_PENDING_CHECK_IN;
+        }
+        receivedAtMs.remove(oldest.id);
+        return ResponseOutcome.APPLIED;
+    }
+
+    /** Самая старая CHECK_IN устройства в DISPATCHED или RECEIVED; null, если таких нет. */
+    private CommandEntity oldestPendingCheckIn(String networkId, long fromSerial) {
+        CommandEntity oldest = null;
+        for (CommandEntity candidate : dao.getByDirectionSync(networkId, CommandEntity.DIRECTION_OUT)) {
+            if (!isPendingCheckInFrom(candidate, networkId, fromSerial)) {
+                continue;
+            }
+            if (oldest == null || isEarlier(candidate, oldest)) {
+                oldest = candidate;
+            }
+        }
+        return oldest;
+    }
+
+    private boolean isPendingCheckInFrom(CommandEntity order, String networkId, long fromSerial) {
+        CommandStatus status = order.statusValue();
+        boolean pending = status == CommandStatus.DISPATCHED || status == CommandStatus.RECEIVED;
+        if (!pending || order.commandType != LMashPayload.CMD_CHECK_IN) {
+            return false;
+        }
+        Long serial = serials.serialOf(networkId, order.destinationSubjectId);
+        return serial != null && serial == fromSerial;
+    }
+
+    /** Раньше по времени отправки; при равенстве времени — с меньшим sequence. */
+    private static boolean isEarlier(CommandEntity a, CommandEntity b) {
+        if (a.timestampMs != b.timestampMs) {
+            return a.timestampMs < b.timestampMs;
+        }
+        return a.sequence < b.sequence;
     }
 
     /**

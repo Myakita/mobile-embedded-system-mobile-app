@@ -108,6 +108,7 @@ public class MqttTransportManager {
     private volatile boolean protectedNetwork;
     private volatile CommandListener commandListener;
     private volatile AckListener ackListener;
+    private volatile CheckInResponseListener checkInResponseListener;
     private volatile ConfigReplyListener configReplyListener;
     /** Собственный серийный номер командира: клиент в топиках конфигурации (не userId). */
     private volatile long clientSerial;
@@ -140,6 +141,15 @@ public class MqttTransportManager {
      */
     public interface AckListener {
         void onAck(IncomingAck ack);
+    }
+
+    /**
+     * Получатель ответов устройств на CHECK_IN (командир): кадр телеметрии с битом {@link LMashPayload#FLAG_CHECK_IN_RESPONSE}.
+     * Вызывается только после того, как кадр записан в БД; повтор того же кадра получателя не вызывает.
+     * Исключение из метода логируется и кадр не откатывает.
+     */
+    public interface CheckInResponseListener {
+        void onCheckInResponse(String networkId, long deviceSerial, long sequence);
     }
 
     /**
@@ -321,6 +331,11 @@ public class MqttTransportManager {
     /** Получатель ACK (командир); null: ACK принимаются и считаются, дальше не идут. */
     public void setAckListener(AckListener listener) {
         this.ackListener = listener;
+    }
+
+    /** Получатель ответов на CHECK_IN (командир); null: ответы сохраняются как телеметрия, дальше не идут. */
+    public void setCheckInResponseListener(CheckInResponseListener listener) {
+        this.checkInResponseListener = listener;
     }
 
     /** Получатель ответов на конфигурацию; null: ответы принимаются и считаются, дальше не идут. */
@@ -730,8 +745,25 @@ public class MqttTransportManager {
                         + ", seq=" + entity.sequence + ") уже есть в БД, повторная вставка проигнорирована");
             } else {
                 Log.d(TAG, "Телеметрия сохранена от бойца [" + entity.userId + "], seq=" + entity.sequence);
+                if ((payload.getFlags() & LMashPayload.FLAG_CHECK_IN_RESPONSE) != 0) {
+                    notifyCheckInResponse(netId, payload.getDeviceSerial(), payload.getSequence());
+                }
             }
         });
+    }
+
+    /** Ответ на CHECK_IN, уже сохранённый в БД: получатель (командир) решает, что он значит. */
+    private void notifyCheckInResponse(String netId, long deviceSerial, long sequence) {
+        CheckInResponseListener listener = checkInResponseListener;
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.onCheckInResponse(netId, deviceSerial, sequence);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "Получатель ответа на CHECK_IN выбросил исключение, serial=" + deviceSerial
+                    + ", seq=" + sequence, e);
+        }
     }
 
     /**

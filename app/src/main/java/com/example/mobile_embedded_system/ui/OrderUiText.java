@@ -60,12 +60,16 @@ public final class OrderUiText {
     }
 
     /**
-     * Статус строки журнала командира. Отличается от {@link #statusLabel} одним случаем: срок «нет решения бойца»
-     * вышел после ACK «получено», то есть приказ дошёл, и подпись «не доставлено» была бы неправдой.
+     * Статус строки журнала командира. Отличается от {@link #statusLabel} двумя случаями: срок «нет решения бойца»
+     * вышел после ACK «получено», то есть приказ дошёл, и подпись «не доставлено» была бы неправдой; а принятая
+     * по ответу устройства CHECK_IN показывается как «ОТВЕТ УСТРОЙСТВА», а не как подтверждение человеком.
      */
     public static String journalStatusLabel(CommandStatus status, String failReason) {
         if (status == CommandStatus.FAILED && OutgoingOrders.REASON_NO_DECISION.equals(failReason)) {
             return "БЕЗ ОТВЕТА БОЙЦА";
+        }
+        if (status == CommandStatus.ACKNOWLEDGED && OutgoingOrders.REASON_DEVICE_RESPONSE.equals(failReason)) {
+            return "ОТВЕТ УСТРОЙСТВА";
         }
         return statusLabel(status, false);
     }
@@ -83,6 +87,9 @@ public final class OrderUiText {
         }
         if (OutgoingOrders.REASON_NO_DECISION.equals(failReason)) {
             return "Нет решения бойца: приказ дошёл, но боец не ответил.";
+        }
+        if (OutgoingOrders.REASON_DEVICE_RESPONSE.equals(failReason)) {
+            return "Устройство ответило внеочередной телеметрией.";
         }
         return failReason;
     }

@@ -10,6 +10,9 @@ import com.example.mobile_embedded_system.domain.orders.OutgoingOrders;
 
 import org.junit.Test;
 
+import java.util.EnumMap;
+import java.util.Map;
+
 /**
  * Подписи приказов: командир видит «отправлено», пока не пришёл ACK бойца, и «доставлено» после него; боец и
  * командир читают статусы по-разному.
@@ -52,6 +55,15 @@ public class OrderUiTextTest {
     }
 
     @Test
+    public void deviceResponseReadsAsResponseAndPlainAcknowledgedStaysConfirmed() {
+        assertEquals("ОТВЕТ УСТРОЙСТВА",
+                OrderUiText.journalStatusLabel(CommandStatus.ACKNOWLEDGED, OutgoingOrders.REASON_DEVICE_RESPONSE));
+        assertEquals("ПОДТВЕРЖДЁН", OrderUiText.journalStatusLabel(CommandStatus.ACKNOWLEDGED, null));
+        assertEquals("Устройство ответило внеочередной телеметрией.",
+                OrderUiText.failReasonText(OutgoingOrders.REASON_DEVICE_RESPONSE));
+    }
+
+    @Test
     public void failReasonsAreExplainedAndUnknownOnesPassThrough() {
         assertTrue(OrderUiText.failReasonText(OutgoingOrders.REASON_NO_RESPONSE).contains("вне вашей ветки"));
         assertTrue(OrderUiText.failReasonText(OutgoingOrders.REASON_NO_DECISION).contains("не ответил"));
@@ -70,10 +82,17 @@ public class OrderUiTextTest {
     }
 
     @Test
-    public void everyKindHasARussianLabel() {
+    public void everyKindHasItsExactLabel() {
+        Map<IncomingOrder.Kind, String> expected = new EnumMap<>(IncomingOrder.Kind.class);
+        expected.put(IncomingOrder.Kind.ASSIGN_TARGET, "НАЗНАЧЕНИЕ ЦЕЛИ");
+        expected.put(IncomingOrder.Kind.CHECK_IN, "ЗАПРОС КВИТАНЦИИ");
+        expected.put(IncomingOrder.Kind.HOLD, "УДЕРЖАНИЕ ПОЗИЦИИ");
+        expected.put(IncomingOrder.Kind.RETURN, "ВОЗВРАТ НА БАЗУ");
+        expected.put(IncomingOrder.Kind.UNKNOWN, "НЕИЗВЕСТНЫЙ ПРИКАЗ");
+        assertEquals("новый вид приказа требует своей подписи в этом тесте",
+                IncomingOrder.Kind.values().length, expected.size());
         for (IncomingOrder.Kind kind : IncomingOrder.Kind.values()) {
-            String label = OrderUiText.kindLabel(kind);
-            assertNotEquals(kind.name(), label);
+            assertEquals(kind.name(), expected.get(kind), OrderUiText.kindLabel(kind));
         }
         assertEquals("ПРИКАЗ", OrderUiText.kindLabel(null));
     }

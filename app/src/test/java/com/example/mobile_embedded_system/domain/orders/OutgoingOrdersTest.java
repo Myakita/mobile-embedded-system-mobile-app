@@ -8,6 +8,7 @@ import com.example.mobile_embedded_system.data.local.CommandEntity;
 import com.example.mobile_embedded_system.data.local.FakeCommandDao;
 import com.example.mobile_embedded_system.data.model.LMashPayload;
 import com.example.mobile_embedded_system.domain.orders.OutgoingOrders.AckOutcome;
+import com.example.mobile_embedded_system.domain.orders.OutgoingOrders.ResponseOutcome;
 import com.example.mobile_embedded_system.transport.MqttTransportManager.IncomingAck;
 
 import org.junit.Before;
@@ -261,5 +262,138 @@ public class OutgoingOrdersTest {
         assertEquals(AckOutcome.NO_TRANSITION,
                 orders.onAck(ack(SERIAL_A, FIGHTER_A, COMMANDER, 10, LMashPayload.ACK_ACCEPTED), COMMANDER, true));
         assertEquals(CommandStatus.FAILED, dao.rows.get("o1").statusValue());
+    }
+
+    // ---- ответ устройства на CHECK_IN ----
+
+    private CommandEntity checkIn(String id, long to, long sequence, long timestamp, CommandStatus status) {
+        return dao.addOutgoing(id, NET, to, LMashPayload.CMD_CHECK_IN, sequence, timestamp, status);
+    }
+
+    @Test
+    public void deviceResponseAcknowledgesTheOldestPendingCheckIn() {
+        checkIn("c1", FIGHTER_A, 10, T0, CommandStatus.DISPATCHED);
+        checkIn("c2", FIGHTER_A, 11, T0 + 1_000L, CommandStatus.DISPATCHED);
+
+        assertEquals(ResponseOutcome.APPLIED, orders.onCheckInResponse(NET, SERIAL_A, true));
+
+        assertEquals(CommandStatus.ACKNOWLEDGED, dao.rows.get("c1").statusValue());
+        assertEquals(OutgoingOrders.REASON_DEVICE_RESPONSE, dao.rows.get("c1").failReason);
+        assertEquals("младшая не тронута", CommandStatus.DISPATCHED, dao.rows.get("c2").statusValue());
+        assertNull(dao.rows.get("c2").failReason);
+    }
+
+    @Test
+    public void secondResponseTakesTheYoungerAndThirdFindsNothing() {
+        checkIn("c1", FIGHTER_A, 10, T0, CommandStatus.DISPATCHED);
+        checkIn("c2", FIGHTER_A, 11, T0 + 1_000L, CommandStatus.DISPATCHED);
+        orders.onCheckInResponse(NET, SERIAL_A, true);
+
+        assertEquals(ResponseOutcome.APPLIED, orders.onCheckInResponse(NET, SERIAL_A, true));
+        assertEquals(CommandStatus.ACKNOWLEDGED, dao.rows.get("c2").statusValue());
+
+        assertEquals(ResponseOutcome.NO_PENDING_CHECK_IN, orders.onCheckInResponse(NET, SERIAL_A, true));
+        assertEquals(CommandStatus.ACKNOWLEDGED, dao.rows.get("c1").statusValue());
+        assertEquals(CommandStatus.ACKNOWLEDGED, dao.rows.get("c2").statusValue());
+    }
+
+    @Test
+    public void equalTimestampsPickTheSmallerSequence() {
+        checkIn("c11", FIGHTER_A, 11, T0, CommandStatus.DISPATCHED);
+        checkIn("c10", FIGHTER_A, 10, T0, CommandStatus.DISPATCHED);
+
+        assertEquals(ResponseOutcome.APPLIED, orders.onCheckInResponse(NET, SERIAL_A, true));
+
+        assertEquals(CommandStatus.ACKNOWLEDGED, dao.rows.get("c10").statusValue());
+        assertEquals(CommandStatus.DISPATCHED, dao.rows.get("c11").statusValue());
+    }
+
+    @Test
+    public void checkInToAnotherDeviceDoesNotCountForThisResponse() {
+        checkIn("c1", FIGHTER_B, 10, T0, CommandStatus.DISPATCHED);
+
+        assertEquals(ResponseOutcome.NO_PENDING_CHECK_IN, orders.onCheckInResponse(NET, SERIAL_A, true));
+        assertEquals(CommandStatus.DISPATCHED, dao.rows.get("c1").statusValue());
+    }
+
+    @Test
+    public void holdToTheSameDeviceDoesNotCountAsCheckIn() {
+        dispatched("o1", FIGHTER_A, 10);
+
+        assertEquals(ResponseOutcome.NO_PENDING_CHECK_IN, orders.onCheckInResponse(NET, SERIAL_A, true));
+        assertEquals(CommandStatus.DISPATCHED, dao.rows.get("o1").statusValue());
+    }
+
+    @Test
+    public void failedCheckInDoesNotCountForTheResponse() {
+        checkIn("c1", FIGHTER_A, 10, T0, CommandStatus.FAILED);
+
+        assertEquals(ResponseOutcome.NO_PENDING_CHECK_IN, orders.onCheckInResponse(NET, SERIAL_A, true));
+        assertEquals(CommandStatus.FAILED, dao.rows.get("c1").statusValue());
+    }
+
+    @Test
+    public void receivedCheckInCountsForTheResponse() {
+        checkIn("c1", FIGHTER_A, 10, T0, CommandStatus.RECEIVED);
+
+        assertEquals(ResponseOutcome.APPLIED, orders.onCheckInResponse(NET, SERIAL_A, true));
+        assertEquals(CommandStatus.ACKNOWLEDGED, dao.rows.get("c1").statusValue());
+    }
+
+    @Test
+    public void onlyTheCommanderCountsDeviceResponses() {
+        checkIn("c1", FIGHTER_A, 10, T0, CommandStatus.DISPATCHED);
+
+        assertEquals(ResponseOutcome.NOT_COMMANDER, orders.onCheckInResponse(NET, SERIAL_A, false));
+        assertEquals(CommandStatus.DISPATCHED, dao.rows.get("c1").statusValue());
+    }
+
+    @Test
+    public void olderCheckInInsertedLaterStillTakesTheResponseOverTheFirstInserted() {
+        // sequence обратен времени: по одному sequence и по порядку вставки старшей была бы c2 - это неверно
+        checkIn("c2", FIGHTER_A, 10, T0 + 1_000L, CommandStatus.DISPATCHED);
+        checkIn("c1", FIGHTER_A, 11, T0, CommandStatus.DISPATCHED);
+
+        assertEquals(ResponseOutcome.APPLIED, orders.onCheckInResponse(NET, SERIAL_A, true));
+
+        assertEquals("старшая по времени, хоть и вставлена позже", CommandStatus.ACKNOWLEDGED, dao.rows.get("c1").statusValue());
+        assertEquals(CommandStatus.DISPATCHED, dao.rows.get("c2").statusValue());
+    }
+
+    @Test
+    public void olderFailedCheckInIsSkippedAndTheNewerPendingOneTakesTheResponse() {
+        checkIn("c1", FIGHTER_A, 10, T0, CommandStatus.FAILED);
+        checkIn("c2", FIGHTER_A, 11, T0 + 1_000L, CommandStatus.DISPATCHED);
+
+        assertEquals(ResponseOutcome.APPLIED, orders.onCheckInResponse(NET, SERIAL_A, true));
+
+        assertEquals(CommandStatus.ACKNOWLEDGED, dao.rows.get("c2").statusValue());
+        assertEquals(OutgoingOrders.REASON_DEVICE_RESPONSE, dao.rows.get("c2").failReason);
+        assertEquals("провал старшей не переписан", CommandStatus.FAILED, dao.rows.get("c1").statusValue());
+    }
+
+    @Test
+    public void olderAcknowledgedCheckInIsSkippedAndTheNewerPendingOneTakesTheResponse() {
+        checkIn("c1", FIGHTER_A, 10, T0, CommandStatus.ACKNOWLEDGED);
+        checkIn("c2", FIGHTER_A, 11, T0 + 1_000L, CommandStatus.DISPATCHED);
+
+        assertEquals(ResponseOutcome.APPLIED, orders.onCheckInResponse(NET, SERIAL_A, true));
+
+        assertEquals(CommandStatus.ACKNOWLEDGED, dao.rows.get("c2").statusValue());
+        assertEquals(OutgoingOrders.REASON_DEVICE_RESPONSE, dao.rows.get("c2").failReason);
+        assertEquals("уже подтверждённая старшая не переписана", CommandStatus.ACKNOWLEDGED, dao.rows.get("c1").statusValue());
+        assertNull(dao.rows.get("c1").failReason);
+    }
+
+    @Test
+    public void olderCheckInOfAnotherDeviceDoesNotTakeTheResponseOfThisOne() {
+        checkIn("c1", FIGHTER_B, 10, T0, CommandStatus.DISPATCHED);
+        checkIn("c2", FIGHTER_A, 11, T0 + 1_000L, CommandStatus.DISPATCHED);
+
+        assertEquals(ResponseOutcome.APPLIED, orders.onCheckInResponse(NET, SERIAL_A, true));
+
+        assertEquals(CommandStatus.ACKNOWLEDGED, dao.rows.get("c2").statusValue());
+        assertEquals("чужая CHECK_IN старше, но не засчитана", CommandStatus.DISPATCHED, dao.rows.get("c1").statusValue());
+        assertNull(dao.rows.get("c1").failReason);
     }
 }
