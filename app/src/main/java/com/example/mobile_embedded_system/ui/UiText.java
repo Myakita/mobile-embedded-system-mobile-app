@@ -26,9 +26,9 @@ public final class UiText {
         return String.format(Locale.US, "ИД: %d  |  СЕРИЙНЫЙ №: %d", userId, serial);
     }
 
-    /** «72 уд/мин  •  36.6 °C». */
+    /** «72 уд/мин  •  36.60 °C»: температура с точностью пакета (сотые), Р-06 ждёт 36.72. */
     public static String formatVitals(int pulseBpm, double temperatureCelsius) {
-        return String.format(Locale.US, "%d %s  •  %.1f °C", pulseBpm, PULSE_UNIT, temperatureCelsius);
+        return String.format(Locale.US, "%d %s  •  %.2f °C", pulseBpm, PULSE_UNIT, temperatureCelsius);
     }
 
     /** «72 уд/мин». */

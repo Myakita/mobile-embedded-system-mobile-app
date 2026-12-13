@@ -1186,7 +1186,7 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
         Icon icon = IconFactory.getInstance(requireContext()).fromBitmap(markerBitmap);
 
         String callsign = getCallsignByUserId(entity.userId);
-        String snippet = "ЧСС: " + UiText.formatPulse(entity.pulseBpm) + " | " + String.format(Locale.US, "%.1f", entity.temperatureCelsius) + " °C"
+        String snippet = "ЧСС: " + UiText.formatPulse(entity.pulseBpm) + " | " + String.format(Locale.US, "%.2f", entity.temperatureCelsius) + " °C"
                 + (isStale ? " [" + posState.getLabel() + "]" : "");
 
         Marker marker = tacticalMarkers.get(entity.userId);
@@ -1243,7 +1243,7 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
         textCoords.setText(String.format(Locale.US, "%.5f° N  %.5f° E", entity.latitude, entity.longitude));
         textCallsign.setText(getCallsignByUserId(entity.userId));
         textPulse.setText(UiText.formatPulse(entity.pulseBpm));
-        textTemperature.setText(String.format(Locale.US, "%.1f °C", entity.temperatureCelsius));
+        textTemperature.setText(String.format(Locale.US, "%.2f °C", entity.temperatureCelsius));
         textPressure.setText(String.format(Locale.US, "%d/%d", entity.pressureSys, entity.pressureDia));
         updateGnssStatus(entity);
 

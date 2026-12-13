@@ -35,7 +35,9 @@ public class UiTextTest {
     @Test
     public void userRowTextsUseRussianUnits() {
         assertEquals("ИД: 1001  |  СЕРИЙНЫЙ №: 99881100", UiText.formatUserSubInfo(1001, 99881100L));
-        assertEquals("72 уд/мин  •  36.6 °C", UiText.formatVitals(72, 36.6));
+        assertEquals("72 уд/мин  •  36.60 °C", UiText.formatVitals(72, 36.6));
+        // пакет несёт температуру в сотых (3672 = 36.72 °C), экран не округляет до десятых (Р-06, AC-04.1)
+        assertEquals("84 уд/мин  •  36.72 °C", UiText.formatVitals(84, 3672 / 100.0));
         assertEquals("88 уд/мин", UiText.formatPulse(88));
         assertFalse(UiText.formatVitals(72, 36.6).contains("BPM"));
     }
