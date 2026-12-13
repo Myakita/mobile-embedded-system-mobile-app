@@ -3,6 +3,7 @@ package com.example.mobile_embedded_system.data.model;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
@@ -24,8 +25,59 @@ public class DeviceConfigModelTest {
         assertTrue(config.isPressureEnabled());
         assertTrue(config.isGnssEnabled());
         assertTrue(config.isImuEnabled());
-        assertEquals(1, config.getTelemetryPeriodSec());
-        assertEquals(ConfigSyncState.APPLIED, config.getSyncState());
+        // Период по умолчанию лежит в диапазоне устройства (5..300), иначе первая же отправка дала бы INVALID
+        assertEquals(5, config.getTelemetryPeriodSec());
+        assertTrue(DeviceConfigModel.isValidTelemetryPeriod(config.getTelemetryPeriodSec()));
+        // Свежая конфигурация не подтверждена устройством: «Применено» ставит только его ответ (AC-03.2/3.3)
+        assertEquals(ConfigSyncState.PENDING, config.getSyncState());
+        assertEquals(0L, config.getConfigVersion());
+        assertEquals(0L, config.getAppliedVersion());
+        assertNull(config.getPendingRequestId());
+    }
+
+    @Test
+    public void testValidationFollowsTheProtocolRanges() {
+        assertNull(new DeviceConfigModel().validationError());
+
+        DeviceConfigModel config = new DeviceConfigModel();
+        config.setTelemetryPeriodSec(4);
+        assertNotNull(config.validationError());
+        config.setTelemetryPeriodSec(301);
+        assertNotNull(config.validationError());
+        config.setTelemetryPeriodSec(300);
+        assertNull(config.validationError());
+
+        config.setLoraSpreadingFactor(6);
+        assertNotNull(config.validationError());
+        config.setLoraSpreadingFactor(13);
+        assertNotNull(config.validationError());
+        config.setLoraSpreadingFactor(12);
+        assertNull(config.validationError());
+
+        config.setLoraBandwidthKhz(62);
+        assertNotNull(config.validationError());
+        config.setLoraBandwidthKhz(500);
+        assertNull(config.validationError());
+    }
+
+    @Test
+    public void testStringFieldsAreLimitedInBytesNotCharacters() {
+        DeviceConfigModel config = new DeviceConfigModel();
+        // 17 русских букв = 34 байта UTF-8 > 32, хотя символов меньше предела
+        config.setWifiSsid("ЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯ");
+        assertNotNull(config.validationError());
+        config.setWifiSsid("ЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯ");
+        assertNull(config.validationError());
+    }
+
+    @Test
+    public void testToJsonKeepsTheKeysOfTheSpecForADefaultConfig() {
+        String json = new DeviceConfigModel(1L, 2L, 3L).toJson();
+        for (String key : new String[]{"\"deviceSerial\"", "\"userId\"", "\"defaultDst\"", "\"sensors\"", "\"period\"",
+                "\"lora\"", "\"sf\"", "\"bw\"", "\"txPwr\"", "\"wifi\"", "\"lte\"", "\"mqtt\"", "\"broker\"",
+                "\"root\"", "\"path\""}) {
+            assertTrue(key, json.contains(key));
+        }
     }
 
     @Test

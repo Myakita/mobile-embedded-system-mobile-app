@@ -42,10 +42,10 @@ public class Migration9To10Test {
     }
 
     @Test
-    public void migrationDeclaresVersions9To10AndCurrentVersionIs10() {
+    public void migrationDeclaresVersions9To10() {
         assertEquals(9, AppDatabase.COMMAND_FAIL_REASON.startVersion);
         assertEquals(10, AppDatabase.COMMAND_FAIL_REASON.endVersion);
-        assertEquals(10, AppDatabase.VERSION);
+        assertTrue("версия БД не ниже 10", AppDatabase.VERSION >= 10);
         assertTrue(Arrays.asList(AppDatabase.MIGRATIONS).contains(AppDatabase.COMMAND_FAIL_REASON));
     }
 

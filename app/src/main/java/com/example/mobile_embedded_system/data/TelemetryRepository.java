@@ -16,12 +16,15 @@ import com.example.mobile_embedded_system.data.local.SubjectDao;
 import com.example.mobile_embedded_system.data.local.SubjectEntity;
 import com.example.mobile_embedded_system.data.local.TelemetryDao;
 import com.example.mobile_embedded_system.data.local.TelemetryEntity;
+import com.example.mobile_embedded_system.data.model.ConfigSyncState;
+import com.example.mobile_embedded_system.domain.network.ConfigExchange;
 import com.example.mobile_embedded_system.domain.orders.CommandStatus;
 
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 /**
  * Репозиторий слоя данных телеметрии (ТЗ §4.2, Архитектура MVVM).
@@ -170,6 +173,86 @@ public class TelemetryRepository {
         if (deviceConfigDao != null && executorService != null && !executorService.isShutdown()) {
             executorService.execute(() -> deviceConfigDao.insertOrUpdate(config));
         }
+    }
+
+    /**
+     * Сохраняет конфигурацию НОВОЙ версией (контракт K-4): версия = наибольшая из известных (сохранённая у записи,
+     * у вызывающего, подтверждённая) плюс один, состояние PENDING, ожидаемый запрос {@code requestId}. Подтверждённая
+     * версия и прежние ответы устройства не теряются. Запись и чтение версии идут на потоке репозитория подряд,
+     * поэтому два сохранения не получат одну версию. {@code onSaved} вызывается на этом же потоке с записью,
+     * как она сохранена (null, если сохранять нечем).
+     */
+    public void saveDeviceConfigAsNewVersion(DeviceConfigEntity config, String requestId,
+                                             Consumer<DeviceConfigEntity> onSaved) {
+        if (deviceConfigDao == null || executorService == null || executorService.isShutdown() || config == null) {
+            if (onSaved != null) {
+                onSaved.accept(null);
+            }
+            return;
+        }
+        executorService.execute(() -> {
+            DeviceConfigEntity existing = deviceConfigDao.getConfigForDeviceSync(config.deviceSerial);
+            long base = config.configVersion;
+            long applied = config.appliedVersion;
+            if (existing != null) {
+                base = Math.max(base, Math.max(existing.configVersion, existing.appliedVersion));
+                applied = existing.appliedVersion;
+            }
+            config.configVersion = base + 1L;
+            config.appliedVersion = applied;
+            config.pendingRequestId = requestId;
+            config.syncState = ConfigSyncState.PENDING.name();
+            config.syncError = null;
+            config.lastSyncTimestampMs = System.currentTimeMillis();
+            deviceConfigDao.insertOrUpdate(config);
+            if (onSaved != null) {
+                onSaved.accept(config);
+            }
+        });
+    }
+
+    /**
+     * Применяет ответ устройства на конфигурацию. Решает {@link ConfigExchange#decide}: ответ на неизвестный
+     * {@code id}, повтор уже обработанного ответа и APPLIED со старой версией ничего не меняют ({@code onDone} получает
+     * null). APPLIED фиксирует подтверждённую версию и снимает ожидание; ERROR переводит запись в ошибку с причиной
+     * и тоже снимает ожидание; при VERSION_CONFLICT версия приложения подтягивается к версии устройства, чтобы
+     * следующее сохранение её обогнало. Выполняется на потоке репозитория, как и {@code onDone}.
+     */
+    public void applyConfigReply(long deviceSerial, ConfigExchange.Reply reply, Consumer<DeviceConfigEntity> onDone) {
+        if (deviceConfigDao == null || executorService == null || executorService.isShutdown() || reply == null) {
+            if (onDone != null) {
+                onDone.accept(null);
+            }
+            return;
+        }
+        executorService.execute(() -> {
+            DeviceConfigEntity entity = deviceConfigDao.getConfigForDeviceSync(deviceSerial);
+            ConfigExchange.Decision decision = entity == null ? null
+                    : ConfigExchange.decide(entity.pendingRequestId, entity.configVersion, reply);
+            if (decision == null) {
+                if (onDone != null) {
+                    onDone.accept(null);
+                }
+                return;
+            }
+            entity.syncState = decision.state.name();
+            entity.pendingRequestId = null;
+            entity.lastSyncTimestampMs = System.currentTimeMillis();
+            if (decision.state == ConfigSyncState.APPLIED) {
+                entity.appliedVersion = decision.deviceVersion;
+                entity.configVersion = Math.max(entity.configVersion, decision.deviceVersion);
+                entity.syncError = null;
+            } else {
+                entity.syncError = decision.errorText;
+                if (ConfigExchange.ERR_VERSION_CONFLICT.equals(decision.errorClass)) {
+                    entity.configVersion = Math.max(entity.configVersion, decision.deviceVersion);
+                }
+            }
+            deviceConfigDao.insertOrUpdate(entity);
+            if (onDone != null) {
+                onDone.accept(entity);
+            }
+        });
     }
 
     public LiveData<DeviceConfigEntity> getDeviceConfig(long deviceSerial) {

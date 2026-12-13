@@ -6,6 +6,7 @@ import com.example.mobile_embedded_system.data.TelemetryRepository;
 import com.example.mobile_embedded_system.data.local.TelemetryEntity;
 import com.example.mobile_embedded_system.data.model.LMashPayload;
 import com.example.mobile_embedded_system.data.model.PacketDiagnosticsModel;
+import com.example.mobile_embedded_system.domain.network.ConfigExchange;
 import com.example.mobile_embedded_system.domain.network.MqttTopicBuilder;
 import com.example.mobile_embedded_system.domain.TacticalCommand;
 import com.example.mobile_embedded_system.domain.orders.CommandSequencer;
@@ -45,6 +46,8 @@ import javax.net.ssl.SSLContext;
  *
  * <p>Порядок обработки входящего кадра ({@link #processIncomingMessage}):
  * <ol>
+ *   <li>топик с {@code /config/to/} — сообщение конфигурации (контракт K-4, JSON, не LMash): оно уходит в
+ *       {@link #handleConfigMessage} ДО проверок длины и конверта, которые отбросили бы его как мусор;</li>
  *   <li>длина и разбор конверта, расшифровка по паре (networkId, keyId): флаг {@code 0x01} с пустым AAD,
  *       флаг {@code 0x03} с AAD из заголовка и хвоста реального топика ({@link EnvelopeAad});</li>
  *   <li>в защищённой сети ({@link #setProtectedNetwork}) открытый 54-байтный кадр отбрасывается;</li>
@@ -69,6 +72,8 @@ public class MqttTransportManager {
     private static final int COMMAND_QOS = 1;
     /** ACK идёт с QoS 1 (обычная телеметрия с QoS 0). */
     private static final int ACK_QOS = 1;
+    /** Запрос конфигурации: QoS 1 и retained (config-v1). */
+    private static final int CONFIG_QOS = 1;
 
     // Настройки сети (ТЗ §1.40) - динамически настраивается через setNetworkConfig
     private String networkId = "mesh-a";
@@ -101,6 +106,10 @@ public class MqttTransportManager {
     private volatile boolean protectedNetwork;
     private volatile CommandListener commandListener;
     private volatile AckListener ackListener;
+    private volatile ConfigReplyListener configReplyListener;
+    /** Собственный серийный номер командира: клиент в топиках конфигурации (не userId). */
+    private volatile long clientSerial;
+    private volatile boolean clientSerialSet;
     private volatile ReplayGuard replayGuard;
     private volatile long ownSerial;
     private volatile boolean ownSerialSet;
@@ -109,6 +118,7 @@ public class MqttTransportManager {
     private final Object commandLock = new Object();
     private final AtomicLong commandsAccepted = new AtomicLong();
     private final AtomicLong acksReceived = new AtomicLong();
+    private final AtomicLong configRepliesReceived = new AtomicLong();
     private final Map<DropReason, AtomicLong> dropped = new ConcurrentHashMap<>();
 
     public interface ConnectionCallback {
@@ -130,6 +140,14 @@ public class MqttTransportManager {
         void onAck(IncomingAck ack);
     }
 
+    /**
+     * Получатель ответов устройств на конфигурацию (командир). Вызывается на потоке MQTT-обратного вызова: БД и
+     * экран получатель трогает на своих потоках. Исключение из метода логируется и ответ не откатывает.
+     */
+    public interface ConfigReplyListener {
+        void onConfigReply(long deviceSerial, ConfigExchange.Reply reply);
+    }
+
     /** Почему входящий кадр отброшен (кроме уже существующих счётчиков {@link PacketDiagnosticsModel}). */
     public enum DropReason {
         /** Открытый кадр в защищённой сети. */
@@ -145,7 +163,9 @@ public class MqttTransportManager {
         /** Получатель команды выбросил исключение. */
         LISTENER_FAILED,
         /** Кадр с обоими битами 0x40 (ACK) и 0x80 (CHECK_IN_RESPONSE): нарушение формата. */
-        MALFORMED_ACK
+        MALFORMED_ACK,
+        /** Сообщение конфигурации не в форме ответа на наш запрос: не тот топик или не JSON ответа. */
+        MALFORMED_CONFIG_REPLY
     }
 
     /**
@@ -299,6 +319,20 @@ public class MqttTransportManager {
     /** Получатель ACK (командир); null: ACK принимаются и считаются, дальше не идут. */
     public void setAckListener(AckListener listener) {
         this.ackListener = listener;
+    }
+
+    /** Получатель ответов на конфигурацию; null: ответы принимаются и считаются, дальше не идут. */
+    public void setConfigReplyListener(ConfigReplyListener listener) {
+        this.configReplyListener = listener;
+    }
+
+    /**
+     * Серийный номер командира из подключения: он стоит в топиках конфигурации как клиент
+     * ({@link MqttTopicBuilder#buildConfigRequestTopic}). Без него запросы не уходят, а ответы не принимаются.
+     */
+    public void setClientSerial(long serial) {
+        this.clientSerial = serial;
+        this.clientSerialSet = true;
     }
 
     /**
@@ -515,6 +549,11 @@ public class MqttTransportManager {
      * Порядок шагов описан в документации класса.
      */
     public void processIncomingMessage(String topic, byte[] payloadBytes) {
+        // Конфигурация — JSON, а не LMash: короткий ответ нельзя пускать в проверку длины 54 байт ниже
+        if (MqttTopicBuilder.isConfigTopic(topic)) {
+            handleConfigMessage(topic, payloadBytes);
+            return;
+        }
         if (payloadBytes == null || payloadBytes.length < LMashPayload.PAYLOAD_SIZE) {
             diagnosticsModel.incrementMalformedPackets();
             Log.w(TAG, "Отброшен некорректный пакет. Длина: " + (payloadBytes != null ? payloadBytes.length : 0));
@@ -583,6 +622,54 @@ public class MqttTransportManager {
         } catch (IllegalArgumentException e) {
             diagnosticsModel.incrementMalformedPackets();
             Log.e(TAG, "Ошибка декодирования бинарного пакета телеметрии", e);
+        }
+    }
+
+    /**
+     * Ветка конфигурации: принимается только ответ устройства нашему клиенту по точному топику
+     * {@code <root>/<path>/config/to/<наш серийный номер>/from/<устройство>}. Всё остальное, в том числе наш
+     * собственный запрос, вернувшийся с брокера по подписке на поддерево ({@code to} = устройство), отбрасывается
+     * без шума. Что делать с ответом (совпал ли id, какая версия), решает получатель через {@link ConfigExchange}.
+     */
+    private void handleConfigMessage(String topic, byte[] payloadBytes) {
+        String[] ends = MqttTopicBuilder.parseConfigTopic(topic);
+        if (ends == null) {
+            drop(DropReason.MALFORMED_CONFIG_REPLY, "топик конфигурации не той формы: " + topic);
+            return;
+        }
+        if (!clientSerialSet) {
+            Log.d(TAG, "Сообщение конфигурации пропущено: серийный номер клиента не задан");
+            return;
+        }
+        long client = clientSerial;
+        if (!ends[0].equals(MqttTopicBuilder.formatHexId(client))) {
+            // не нам: чаще всего наш же запрос (to = устройство), вернувшийся по подписке
+            Log.d(TAG, "Сообщение конфигурации не нам, пропущено: " + topic);
+            return;
+        }
+        long deviceSerial = Long.parseUnsignedLong(ends[1], 16);
+        String expectedTopic;
+        synchronized (networkLock) {
+            expectedTopic = MqttTopicBuilder.buildConfigReplyTopic(networkRoot, hierarchyPath, client, deviceSerial);
+        }
+        if (!expectedTopic.equals(topic)) {
+            drop(DropReason.MALFORMED_CONFIG_REPLY, "ответ конфигурации из чужого корня: " + topic);
+            return;
+        }
+        ConfigExchange.Reply reply = ConfigExchange.parseReply(payloadBytes);
+        if (reply == null) {
+            drop(DropReason.MALFORMED_CONFIG_REPLY, "тело не похоже на ответ конфигурации, устройство " + ends[1]);
+            return;
+        }
+        configRepliesReceived.incrementAndGet();
+        ConfigReplyListener listener = configReplyListener;
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.onConfigReply(deviceSerial, reply);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "Получатель ответа конфигурации выбросил исключение, устройство " + ends[1], e);
         }
     }
 
@@ -767,6 +854,11 @@ public class MqttTransportManager {
     /** Сколько команд принято и передано получателю. */
     public long getCommandsAccepted() {
         return commandsAccepted.get();
+    }
+
+    /** Сколько ответов на конфигурацию принято (топик и тело в форме ответа), независимо от получателя. */
+    public long getConfigRepliesReceived() {
+        return configRepliesReceived.get();
     }
 
     /** Сколько ACK принято (после привязки и дедупликации), независимо от того, задан ли получатель. */
@@ -1003,6 +1095,50 @@ public class MqttTransportManager {
         String topic = MqttTopicBuilder.buildTelemetryPublishTopic(root, path, commanderUserId, serial);
         return new OutboundCommand(topic, EnvelopeAad.seal(keyStoreManager, netId, keyId, payload.toBytes(), topic),
                 sequence);
+    }
+
+    /**
+     * Топик запроса конфигурации устройства {@code <root>/<path>/config/to/<устройство>/from/<клиент>}; клиент — серийный
+     * номер из {@link #setClientSerial}.
+     *
+     * @throws IllegalStateException серийный номер клиента не задан
+     */
+    String configRequestTopic(long deviceSerial) {
+        if (!clientSerialSet) {
+            throw new IllegalStateException("не задан серийный номер клиента");
+        }
+        synchronized (networkLock) {
+            return MqttTopicBuilder.buildConfigRequestTopic(networkRoot, hierarchyPath, deviceSerial, clientSerial);
+        }
+    }
+
+    /**
+     * Публикует запрос конфигурации: открытый JSON (не конверт), QoS 1, retained (config-v1: запрос сохраняется
+     * у брокера, Р-05). Возврат true: брокер принял публикацию (вызов синхронный, вернулся после PUBACK). Не
+     * отправляется (false), если нет соединения или серийного номера клиента, либо тело больше 1024 байт. Не вызывать
+     * с главного потока и с потока MQTT-обратного вызова.
+     */
+    public boolean publishConfigRequest(long deviceSerial, byte[] body) {
+        MqttClient client = mqttClient;
+        if (client == null || !client.isConnected() || !clientSerialSet) {
+            return false;
+        }
+        if (body == null || body.length == 0 || body.length > ConfigExchange.MAX_BODY_BYTES) {
+            Log.e(TAG, "Запрос конфигурации не отправлен: тело пустое или больше " + ConfigExchange.MAX_BODY_BYTES + " байт");
+            return false;
+        }
+        try {
+            String topic = configRequestTopic(deviceSerial);
+            MqttMessage message = new MqttMessage(body);
+            message.setQos(CONFIG_QOS);
+            message.setRetained(true);
+            client.publish(topic, message);
+            Log.i(TAG, "Запрос конфигурации отправлен в топик: " + topic);
+            return true;
+        } catch (Exception e) {
+            Log.e(TAG, "Ошибка отправки запроса конфигурации", e);
+            return false;
+        }
     }
 
     /**

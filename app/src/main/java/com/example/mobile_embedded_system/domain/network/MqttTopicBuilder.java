@@ -12,6 +12,11 @@ public final class MqttTopicBuilder {
 
     public static final String TYPE_TELEMETRY = "telemetry";
     public static final String TYPE_COMMAND   = "command";
+    /** Конфигурация устройства (контракт K-4, protocol/spec/config-v1.md): JSON, не LMash. */
+    public static final String TYPE_CONFIG    = "config";
+
+    /** Маркер топика конфигурации: по нему входящее сообщение уходит мимо разбора LMash. */
+    public static final String CONFIG_MARKER = "/" + TYPE_CONFIG + "/to/";
 
     private MqttTopicBuilder() {
     }
@@ -40,6 +45,67 @@ public final class MqttTopicBuilder {
             long sourceId
     ) {
         return buildTopic(networkRoot, hierarchyPath, TYPE_COMMAND, formatHexId(destinationSerial), formatHexId(sourceId));
+    }
+
+    /**
+     * Топик запроса конфигурации: {@code <root>/<path>/config/to/<устройство>/from/<клиент>}, обе части — 16 hex в
+     * верхнем регистре (config-v1, «MQTT-топики»). Клиент — серийный номер из подключения командира, а не userId.
+     */
+    public static String buildConfigRequestTopic(
+            String networkRoot,
+            String hierarchyPath,
+            long deviceSerial,
+            long clientSerial
+    ) {
+        return buildTopic(networkRoot, hierarchyPath, TYPE_CONFIG, formatHexId(deviceSerial), formatHexId(clientSerial));
+    }
+
+    /** Топик ответа устройства: {@code <root>/<path>/config/to/<клиент>/from/<устройство>}. */
+    public static String buildConfigReplyTopic(
+            String networkRoot,
+            String hierarchyPath,
+            long clientSerial,
+            long deviceSerial
+    ) {
+        return buildTopic(networkRoot, hierarchyPath, TYPE_CONFIG, formatHexId(clientSerial), formatHexId(deviceSerial));
+    }
+
+    /** Относится ли топик к конфигурации (содержит {@code /config/to/}): такие сообщения не LMash. */
+    public static boolean isConfigTopic(String topic) {
+        return topic != null && topic.contains(CONFIG_MARKER);
+    }
+
+    /**
+     * Разбирает хвост топика конфигурации {@code .../config/to/<16 hex>/from/<16 hex>}.
+     *
+     * @return {@code {to, from}} (оба 16 hex в верхнем регистре) или null, если хвост другой формы
+     */
+    public static String[] parseConfigTopic(String topic) {
+        if (topic == null) {
+            return null;
+        }
+        String[] parts = topic.split("/", -1);
+        int n = parts.length;
+        if (n < 5 || !TYPE_CONFIG.equals(parts[n - 5]) || !"to".equals(parts[n - 4]) || !"from".equals(parts[n - 2])) {
+            return null;
+        }
+        if (!isHex16(parts[n - 3]) || !isHex16(parts[n - 1])) {
+            return null;
+        }
+        return new String[]{parts[n - 3], parts[n - 1]};
+    }
+
+    private static boolean isHex16(String s) {
+        if (s == null || s.length() != 16) {
+            return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

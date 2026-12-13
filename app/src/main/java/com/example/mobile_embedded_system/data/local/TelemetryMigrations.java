@@ -71,6 +71,23 @@ final class TelemetryMigrations {
         };
     }
 
+    /**
+     * Миграция 10 -> 11: версия конфигурации и подтверждение устройства (контракт K-4, protocol/spec/config-v1.md).
+     * {@code config_version} и {@code applied_version} получают DEFAULT 0 только ради ALTER (SQLite не добавит
+     * NOT NULL без значения по умолчанию), в сущности он не объявлен. Раньше приложение ставило APPLIED сразу при
+     * сохранении, подтверждения от устройства не было ни у одной строки, поэтому такие строки возвращаются в
+     * PENDING: «Применено» теперь значит «устройство ответило APPLIED».
+     */
+    static String[] migrate10to11() {
+        return new String[]{
+                "ALTER TABLE device_configs ADD COLUMN config_version INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE device_configs ADD COLUMN applied_version INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE device_configs ADD COLUMN pending_request_id TEXT",
+                "ALTER TABLE device_configs ADD COLUMN sync_error TEXT",
+                "UPDATE device_configs SET sync_state = 'PENDING' WHERE sync_state = 'APPLIED'"
+        };
+    }
+
     static String[] migrate7to8() {
         String columnList = String.join(", ", COLUMNS);
         StringBuilder select = new StringBuilder();

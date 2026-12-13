@@ -87,6 +87,22 @@ public class DeviceConfigEntity {
     @ColumnInfo(name = "last_sync_timestamp_ms")
     public long lastSyncTimestampMs;
 
+    /** Версия последнего отправленного запроса конфигурации (K-4); 0, если запросов не было. */
+    @ColumnInfo(name = "config_version")
+    public long configVersion;
+
+    /** Версия, подтверждённая устройством ответом APPLIED; 0, если подтверждения не было. */
+    @ColumnInfo(name = "applied_version")
+    public long appliedVersion;
+
+    /** id запроса, ответа на который ждём; null, если ожидания нет. */
+    @ColumnInfo(name = "pending_request_id")
+    public String pendingRequestId;
+
+    /** Причина ошибки применения (по-русски) для sync_state = ERROR. */
+    @ColumnInfo(name = "sync_error")
+    public String syncError;
+
     public DeviceConfigEntity() {
     }
 
@@ -117,9 +133,14 @@ public class DeviceConfigEntity {
         try {
             model.setSyncState(ConfigSyncState.valueOf(syncState));
         } catch (Exception e) {
-            model.setSyncState(ConfigSyncState.APPLIED);
+            // Нераспознанное значение не есть подтверждение: APPLIED даёт только ответ устройства
+            model.setSyncState(ConfigSyncState.PENDING);
         }
         model.setLastSyncTimestampMs(lastSyncTimestampMs);
+        model.setConfigVersion(configVersion);
+        model.setAppliedVersion(appliedVersion);
+        model.setPendingRequestId(pendingRequestId);
+        model.setSyncError(syncError);
         return model;
     }
 
@@ -147,8 +168,12 @@ public class DeviceConfigEntity {
         entity.brokerUrl = model.getBrokerUrl();
         entity.networkRoot = model.getNetworkRoot();
         entity.hierarchyPath = model.getHierarchyPath();
-        entity.syncState = model.getSyncState() != null ? model.getSyncState().name() : ConfigSyncState.APPLIED.name();
+        entity.syncState = model.getSyncState() != null ? model.getSyncState().name() : ConfigSyncState.PENDING.name();
         entity.lastSyncTimestampMs = model.getLastSyncTimestampMs();
+        entity.configVersion = model.getConfigVersion();
+        entity.appliedVersion = model.getAppliedVersion();
+        entity.pendingRequestId = model.getPendingRequestId();
+        entity.syncError = model.getSyncError();
         return entity;
     }
 }

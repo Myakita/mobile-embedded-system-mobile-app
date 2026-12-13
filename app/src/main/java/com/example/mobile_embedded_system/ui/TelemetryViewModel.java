@@ -21,6 +21,7 @@ import com.example.mobile_embedded_system.data.model.ConfigSyncState;
 import com.example.mobile_embedded_system.data.model.DeviceConfigModel;
 import com.example.mobile_embedded_system.data.model.PacketDiagnosticsModel;
 import com.example.mobile_embedded_system.domain.TacticalWaypointManager;
+import com.example.mobile_embedded_system.domain.network.ConfigExchange;
 import com.example.mobile_embedded_system.domain.UnitHierarchyManager;
 import android.os.Handler;
 import android.os.Looper;
@@ -220,6 +221,10 @@ public class TelemetryViewModel extends AndroidViewModel {
     private boolean isTrackUp = false;
 
     private volatile LinkMode linkMode = LinkMode.MOCK;
+    /** Параметры последнего MQTT-подключения: по ним эфир возвращается, когда пользователь вернулся в сеть из подключения. */
+    private volatile String lastBrokerUrl;
+    private volatile String lastClientId;
+    private volatile BrokerSecurity lastBrokerSecurity;
     private final MutableLiveData<LinkMode> linkModeLive = new MutableLiveData<>(LinkMode.MOCK);
     private boolean standAutostartClaimed = false;
 
@@ -324,6 +329,12 @@ public class TelemetryViewModel extends AndroidViewModel {
             loadIncomingOrdersFromJournal(netId);
         } else if (role == Role.COMMANDER) {
             mqttTransport.setAckListener(this::onAck);
+            // Конфигурация устройств (K-4): клиент в топиках - серийный номер из подключения, а не userId
+            Long clientSerial = com.example.mobile_embedded_system.data.DeviceSerial.parse(enrollment.getSerial());
+            if (clientSerial != null) {
+                mqttTransport.setClientSerial(clientSerial);
+            }
+            mqttTransport.setConfigReplyListener(this::onConfigReply);
             mainHandler.postDelayed(orderSweepTask, ORDER_SWEEP_INTERVAL_MS);
         }
     }
@@ -626,6 +637,10 @@ public class TelemetryViewModel extends AndroidViewModel {
                 // Имитатор продолжает работать уже для новой сети, экран не остаётся в «ОТКЛЮЧЕНО».
                 mockGenerator.start();
                 connectionState.setValue(ConnectionState.MOCK_MODE);
+            } else if (linkMode == LinkMode.MQTT && enrolledNetwork && lastBrokerUrl != null) {
+                // Вернулись в сеть из подключения (Р-01): ключи и корень темы у неё есть, эфир поднимаем сами.
+                // В чужой сети (без ключей) MQTT остаётся выключенным: ей нечем расшифровывать.
+                startMqttMode(lastBrokerUrl, lastClientId, lastBrokerSecurity);
             } else {
                 connectionState.setValue(ConnectionState.DISCONNECTED);
             }
@@ -744,6 +759,9 @@ public class TelemetryViewModel extends AndroidViewModel {
 
     public void startMqttMode(String brokerUrl, String clientId, BrokerSecurity security) {
         final long generation = connectionGeneration.incrementAndGet();
+        lastBrokerUrl = brokerUrl;
+        lastClientId = clientId;
+        lastBrokerSecurity = security;
         setLinkMode(LinkMode.MQTT);
         mockGenerator.stop();
         mockGenerator.clearAllTargets();
@@ -890,9 +908,11 @@ public class TelemetryViewModel extends AndroidViewModel {
             return;
         }
 
+        // Трек берётся только из активной сети: одинаковый userId в сети А и Б не должен смешиваться (AC-02, A6).
+        final String exportNetworkId = activeNetworkId.getValue() != null ? activeNetworkId.getValue() : "mesh-a";
         repository.getExecutorService().execute(() -> {
             try {
-                List<TelemetryEntity> history = repository.getHistoryForUserSync(userId, 0L);
+                List<TelemetryEntity> history = repository.getHistoryForUserInNetworkSync(userId, exportNetworkId, 0L);
                 if (history == null || history.isEmpty()) {
                     if (callback != null) {
                         new Handler(Looper.getMainLooper()).post(() -> callback.onError("НЕТ ДАННЫХ ДЛЯ ЭКСПОРТА"));
@@ -1498,18 +1518,133 @@ public class TelemetryViewModel extends AndroidViewModel {
         return DeviceUiText.unknownSubjectLabel(subjectId);
     }
 
+    // ---- Конфигурация устройства (контракт K-4, protocol/spec/config-v1.md) ----
+
+    private static final String CFG_NOT_ENROLLED = "ПРИЛОЖЕНИЕ НЕ ПОДКЛЮЧЕНО К СЕТИ";
+    private static final String CFG_NO_ROLE = "ВАША РОЛЬ НЕ ПОЗВОЛЯЕТ МЕНЯТЬ КОНФИГУРАЦИЮ УСТРОЙСТВ";
+    private static final String CFG_NO_LINK = "КОНФИГУРАЦИЯ ПЕРЕДАЁТСЯ ТОЛЬКО ЧЕРЕЗ БРОКЕР: ВКЛЮЧИТЕ СВЯЗЬ ЧЕРЕЗ СЕТЬ";
+    private static final String CFG_NOT_CONNECTED = "НЕТ СОЕДИНЕНИЯ С БРОКЕРОМ";
+    private static final String CFG_NO_CLIENT = "В ПОДКЛЮЧЕНИИ НЕТ СЕРИЙНОГО НОМЕРА КОМАНДИРА";
+    private static final String CFG_BROKER_REFUSED = "БРОКЕР НЕ ПРИНЯЛ ЗАПРОС";
+
     /**
-     * Сохранение конфигурации устройства.
-     * По ТЗ §18 и AC-03 статус выставляется PENDING («Ожидает применения»).
-     * Локальное сохранение не считается успешным применением на устройстве (APPLIED).
+     * Итог сохранения конфигурации. {@code saved}: новая версия записана в БД (состояние «ожидает применения»);
+     * {@code sent}: брокер принял запрос. Подтверждение придёт только ответом устройства: до него это не «применено».
+     * {@code message} всегда заполнен, по-русски, для показа пользователю.
      */
-    public boolean saveAndTransmitDeviceConfig(DeviceConfigModel config) {
-        if (config == null) return false;
+    public static final class ConfigSaveResult {
+        public final boolean saved;
+        public final boolean sent;
+        public final String message;
+
+        ConfigSaveResult(boolean saved, boolean sent, String message) {
+            this.saved = saved;
+            this.sent = sent;
+            this.message = message;
+        }
+    }
+
+    /** Итог приходит на главном потоке. */
+    public interface ConfigSaveCallback {
+        void onResult(ConfigSaveResult result);
+    }
+
+    /**
+     * Сохранение конфигурации устройства новой версией и отправка запроса.
+     * По ТЗ §18 и AC-03 статус выставляется PENDING («Ожидает применения») и остаётся им, пока устройство не ответит
+     * APPLIED на этот запрос (см. {@link TelemetryRepository#applyConfigReply}). Запрос уходит только в режиме
+     * MQTT при установленном соединении командира; иначе версия сохранена, а пользователю сказано, что ничего
+     * не отправлено. Значения вне диапазона протокола и тело больше 1024 байт отклоняются до записи.
+     */
+    public void saveAndTransmitDeviceConfig(DeviceConfigModel config, ConfigSaveCallback callback) {
+        if (config == null) {
+            postConfigResult(callback, new ConfigSaveResult(false, false, "КОНФИГУРАЦИЯ НЕ ЗАДАНА"));
+            return;
+        }
+        String invalid = config.validationError();
+        if (invalid != null) {
+            postConfigResult(callback, new ConfigSaveResult(false, false, invalid));
+            return;
+        }
+        final String requestId = UUID.randomUUID().toString();
+        final Long client = com.example.mobile_embedded_system.data.DeviceSerial.parse(
+                enrollment != null ? enrollment.getSerial() : null);
+        try {
+            // размер на самой длинной версии (10 цифр): после записи отказывать уже поздно
+            ConfigExchange.buildRequest(requestId, client != null ? client : 0L, config.getDeviceSerial(),
+                    ConfigExchange.MAX_VERSION, config);
+        } catch (IllegalArgumentException e) {
+            postConfigResult(callback, new ConfigSaveResult(false, false, e.getMessage()));
+            return;
+        }
 
         config.setSyncState(ConfigSyncState.PENDING);
         config.setLastSyncTimestampMs(System.currentTimeMillis());
+        final DeviceConfigEntity entity = DeviceConfigEntity.fromModel(config);
+        repository.saveDeviceConfigAsNewVersion(entity, requestId, saved -> {
+            if (saved == null) {
+                postConfigResult(callback, new ConfigSaveResult(false, false, "НЕ УДАЛОСЬ СОХРАНИТЬ КОНФИГУРАЦИЮ"));
+                return;
+            }
+            final long device = saved.deviceSerial;
+            final long version = saved.configVersion;
+            String notSent = configNotSentReason(client);
+            if (notSent == null) {
+                try {
+                    byte[] body = ConfigExchange.buildRequestBytes(requestId, client, device, version, saved.toModel());
+                    if (!mqttTransport.publishConfigRequest(device, body)) {
+                        notSent = CFG_BROKER_REFUSED;
+                    }
+                } catch (IllegalArgumentException e) {
+                    notSent = e.getMessage();
+                }
+            }
+            String text = notSent == null
+                    ? "ЗАПРОС ВЕРСИИ " + version + " ОТПРАВЛЕН, ОЖИДАЕТ ПОДТВЕРЖДЕНИЯ ОТ УСТРОЙСТВА [" + device + "]"
+                    : "ВЕРСИЯ " + version + " СОХРАНЕНА, НО НИЧЕГО НЕ ОТПРАВЛЕНО: " + notSent;
+            postConfigResult(callback, new ConfigSaveResult(true, notSent == null, text));
+        });
+    }
 
-        repository.saveDeviceConfig(DeviceConfigEntity.fromModel(config));
-        return true;
+    /** Причина, по которой запрос сейчас не уйдёт в эфир, или null, если можно отправлять. */
+    private String configNotSentReason(Long client) {
+        if (!isEnrolled()) {
+            return CFG_NOT_ENROLLED;
+        }
+        if (!Permissions.canManageDevices(role)) {
+            return CFG_NO_ROLE;
+        }
+        if (client == null) {
+            return CFG_NO_CLIENT;
+        }
+        if (linkMode != LinkMode.MQTT) {
+            return CFG_NO_LINK;
+        }
+        if (!mqttTransport.isConnected()) {
+            return CFG_NOT_CONNECTED;
+        }
+        return null;
+    }
+
+    private void postConfigResult(ConfigSaveCallback callback, ConfigSaveResult result) {
+        if (callback != null) {
+            mainHandler.post(() -> callback.onResult(result));
+        }
+    }
+
+    /**
+     * Ответ устройства на конфигурацию (поток MQTT-обратного вызова). Решение, подтверждён ли запрос, принимает
+     * репозиторий по id и версии ожидающего запроса; чужой id и повторы он игнорирует. Экран узнаёт об итоге
+     * из LiveData конфигурации.
+     */
+    private void onConfigReply(long deviceSerial, ConfigExchange.Reply reply) {
+        repository.applyConfigReply(deviceSerial, reply, updated -> {
+            if (updated == null) {
+                Log.d("TelemetryVM", "Ответ конфигурации проигнорирован: устройство " + deviceSerial);
+            } else {
+                Log.i("TelemetryVM", "Ответ конфигурации принят: устройство " + deviceSerial + ", состояние "
+                        + updated.syncState + ", подтверждённая версия " + updated.appliedVersion);
+            }
+        });
     }
 }

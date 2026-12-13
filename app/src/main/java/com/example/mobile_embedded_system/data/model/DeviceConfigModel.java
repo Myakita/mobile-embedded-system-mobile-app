@@ -1,5 +1,8 @@
 package com.example.mobile_embedded_system.data.model;
 
+import com.example.mobile_embedded_system.data.DeviceSerial;
+
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 /**
@@ -10,6 +13,17 @@ public class DeviceConfigModel {
     // Границы периода передачи телеметрии по ТЗ §18.1
     public static final int MIN_TELEMETRY_PERIOD_SEC = 5;
     public static final int MAX_TELEMETRY_PERIOD_SEC = 300;
+
+    /** Период по умолчанию: нижняя граница диапазона, чтобы свежая конфигурация проходила проверку устройства. */
+    public static final int DEFAULT_TELEMETRY_PERIOD_SEC = MIN_TELEMETRY_PERIOD_SEC;
+
+    // Диапазоны и длины из protocol/spec/config-v1.md («Объект config»): вне них устройство отвечает INVALID
+    public static final int MIN_LORA_SF = 7;
+    public static final int MAX_LORA_SF = 12;
+    public static final int[] LORA_BANDWIDTHS_KHZ = {125, 250, 500};
+    public static final int MAX_SSID_BYTES = 32;
+    public static final int MAX_APN_BYTES = 64;
+    public static final int MAX_MQTT_STRING_BYTES = 128;
 
     public static boolean isValidTelemetryPeriod(int periodSec) {
         return periodSec >= MIN_TELEMETRY_PERIOD_SEC && periodSec <= MAX_TELEMETRY_PERIOD_SEC;
@@ -30,7 +44,7 @@ public class DeviceConfigModel {
     private boolean pressureEnabled = true;
     private boolean gnssEnabled = true;
     private boolean imuEnabled = true;
-    private int telemetryPeriodSec = 1;
+    private int telemetryPeriodSec = DEFAULT_TELEMETRY_PERIOD_SEC;
 
     // Радиоинтерфейс LoRa Mesh (§11.54)
     private boolean loraEnabled = true;
@@ -55,9 +69,20 @@ public class DeviceConfigModel {
     private String networkRoot = "mesh-a";
     private String hierarchyPath = "7F10/21A0";
 
-    // Состояние синхронизации (§11.58, §11.59)
-    private ConfigSyncState syncState = ConfigSyncState.APPLIED;
+    // Состояние синхронизации (§11.58, §11.59). Конфигурация, которую устройство не подтвердило, — PENDING:
+    // APPLIED ставится только ответом устройства (protocol/spec/config-v1.md, AC-03.2/3.3).
+    private ConfigSyncState syncState = ConfigSyncState.PENDING;
     private long lastSyncTimestampMs = System.currentTimeMillis();
+
+    // Версия и подтверждение (контракт K-4). 0 = ещё ни одного запроса / ни одного подтверждения.
+    /** Версия последнего запроса, отправленного приложением. */
+    private long configVersion = 0L;
+    /** Версия, которую устройство подтвердило ответом APPLIED. */
+    private long appliedVersion = 0L;
+    /** id запроса, ответа на который приложение ждёт; null, если ожидания нет. */
+    private String pendingRequestId = null;
+    /** Причина последней ошибки применения (по-русски) для состояния ERROR; иначе null. */
+    private String syncError = null;
 
     public DeviceConfigModel() {
     }
@@ -139,6 +164,58 @@ public class DeviceConfigModel {
 
     public long getLastSyncTimestampMs() { return lastSyncTimestampMs; }
     public void setLastSyncTimestampMs(long lastSyncTimestampMs) { this.lastSyncTimestampMs = lastSyncTimestampMs; }
+
+    public long getConfigVersion() { return configVersion; }
+    public void setConfigVersion(long configVersion) { this.configVersion = configVersion; }
+
+    public long getAppliedVersion() { return appliedVersion; }
+    public void setAppliedVersion(long appliedVersion) { this.appliedVersion = appliedVersion; }
+
+    public String getPendingRequestId() { return pendingRequestId; }
+    public void setPendingRequestId(String pendingRequestId) { this.pendingRequestId = pendingRequestId; }
+
+    public String getSyncError() { return syncError; }
+    public void setSyncError(String syncError) { this.syncError = syncError; }
+
+    /**
+     * Проверка значений по протоколу (config-v1): то, что устройство иначе отклонило бы как INVALID.
+     *
+     * @return причина по-русски или null, если конфигурацию можно отправлять
+     */
+    public String validationError() {
+        if (!DeviceSerial.isValid(deviceSerial)) {
+            return "Серийный номер устройства должен быть числом от 0 до " + DeviceSerial.MAX;
+        }
+        if (!isValidTelemetryPeriod(telemetryPeriodSec)) {
+            return "Период передачи телеметрии должен быть от " + MIN_TELEMETRY_PERIOD_SEC + " до "
+                    + MAX_TELEMETRY_PERIOD_SEC + " секунд";
+        }
+        if (loraSpreadingFactor < MIN_LORA_SF || loraSpreadingFactor > MAX_LORA_SF) {
+            return "Коэффициент расширения LoRa (SF) должен быть от " + MIN_LORA_SF + " до " + MAX_LORA_SF;
+        }
+        boolean bandwidthOk = false;
+        for (int bw : LORA_BANDWIDTHS_KHZ) {
+            bandwidthOk |= bw == loraBandwidthKhz;
+        }
+        if (!bandwidthOk) {
+            return "Полоса LoRa должна быть 125, 250 или 500 кГц";
+        }
+        if (utf8Length(wifiSsid) > MAX_SSID_BYTES) {
+            return "Имя сети Wi-Fi длиннее " + MAX_SSID_BYTES + " байт";
+        }
+        if (utf8Length(lteApn) > MAX_APN_BYTES) {
+            return "APN длиннее " + MAX_APN_BYTES + " байт";
+        }
+        if (utf8Length(brokerUrl) > MAX_MQTT_STRING_BYTES || utf8Length(networkRoot) > MAX_MQTT_STRING_BYTES
+                || utf8Length(hierarchyPath) > MAX_MQTT_STRING_BYTES) {
+            return "Адрес брокера, корень и путь MQTT не должны быть длиннее " + MAX_MQTT_STRING_BYTES + " байт";
+        }
+        return null;
+    }
+
+    private static int utf8Length(String s) {
+        return s == null ? 0 : s.getBytes(StandardCharsets.UTF_8).length;
+    }
 
     /**
      * Сериализация параметров конфигурации в JSON для передачи на Edge-терминал.

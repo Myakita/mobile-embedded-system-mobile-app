@@ -23,9 +23,12 @@ import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.fragment.app.Fragment;
+import androidx.lifecycle.LiveData;
+import androidx.lifecycle.Observer;
 import androidx.lifecycle.ViewModelProvider;
 
 import com.example.mobile_embedded_system.R;
+import com.example.mobile_embedded_system.data.local.DeviceConfigEntity;
 import com.example.mobile_embedded_system.data.model.ConfigSyncState;
 import com.example.mobile_embedded_system.data.model.DeviceConfigModel;
 
@@ -93,14 +96,29 @@ public class DeviceConfigFragment extends Fragment {
         setupChangeListeners();
     }
 
+    private LiveData<DeviceConfigEntity> observedConfig;
+    private Observer<DeviceConfigEntity> configObserver;
+
+    /** Подписка на сохранённую конфигурацию текущего серийного номера; при смене номера подписывается заново. */
     private void observePersistedConfig() {
-        viewModel.getDeviceConfig(currentConfig.getDeviceSerial()).observe(getViewLifecycleOwner(), entity -> {
+        if (observedConfig != null) {
+            observedConfig.removeObserver(configObserver);
+        }
+        configObserver = entity -> {
             if (entity != null) {
                 DeviceConfigModel loaded = entity.toModel();
+                if (currentConfig.getSyncState() == ConfigSyncState.CONFIGURATION_REQUIRED) {
+                    // Пользователь правит поля: ответ устройства не должен их затирать. Берём только версии и
+                    // ожидание (по ним считается следующее сохранение), статус остаётся «требует обновления».
+                    copySyncBookkeeping(loaded, currentConfig);
+                    return;
+                }
                 copyConfig(loaded, currentConfig);
                 bindDataToViews();
             }
-        });
+        };
+        observedConfig = viewModel.getDeviceConfig(currentConfig.getDeviceSerial());
+        observedConfig.observe(getViewLifecycleOwner(), configObserver);
     }
 
     private void copyConfig(DeviceConfigModel src, DeviceConfigModel dst) {
@@ -128,6 +146,14 @@ public class DeviceConfigFragment extends Fragment {
         dst.setHierarchyPath(src.getHierarchyPath());
         dst.setSyncState(src.getSyncState());
         dst.setLastSyncTimestampMs(src.getLastSyncTimestampMs());
+        copySyncBookkeeping(src, dst);
+    }
+
+    private void copySyncBookkeeping(DeviceConfigModel src, DeviceConfigModel dst) {
+        dst.setConfigVersion(src.getConfigVersion());
+        dst.setAppliedVersion(src.getAppliedVersion());
+        dst.setPendingRequestId(src.getPendingRequestId());
+        dst.setSyncError(src.getSyncError());
     }
 
     private void initViews(View view) {
@@ -228,7 +254,20 @@ public class DeviceConfigFragment extends Fragment {
         } catch (Exception ignored) {}
     }
 
+    /** true, пока поля заполняются из модели: программная подстановка текста не есть правка пользователя. */
+    private boolean binding = false;
+
     private void bindDataToViews() {
+        binding = true;
+        try {
+            fillViews();
+        } finally {
+            binding = false;
+        }
+        updateSyncStatusUI(currentConfig.getSyncState());
+    }
+
+    private void fillViews() {
         editDeviceSerial.setText(String.valueOf(currentConfig.getDeviceSerial()));
         editUserId.setText(String.valueOf(currentConfig.getUserId()));
 
@@ -252,8 +291,6 @@ public class DeviceConfigFragment extends Fragment {
         editMqttBroker.setText(currentConfig.getBrokerUrl());
         editNetworkRoot.setText(currentConfig.getNetworkRoot());
         editHierarchyPath.setText(currentConfig.getHierarchyPath());
-
-        updateSyncStatusUI(currentConfig.getSyncState());
     }
 
     private void setupChangeListeners() {
@@ -293,6 +330,7 @@ public class DeviceConfigFragment extends Fragment {
     }
 
     private void markConfigDirty() {
+        if (binding) return;
         if (currentConfig.getSyncState() != ConfigSyncState.CONFIGURATION_REQUIRED) {
             currentConfig.setSyncState(ConfigSyncState.CONFIGURATION_REQUIRED);
             updateSyncStatusUI(ConfigSyncState.CONFIGURATION_REQUIRED);
@@ -302,7 +340,16 @@ public class DeviceConfigFragment extends Fragment {
     private void updateSyncStatusUI(ConfigSyncState state) {
         if (bannerConfigStatus == null || textConfigSyncStatus == null) return;
 
-        textConfigSyncStatus.setText(String.format(Locale.US, "СТАТУС КОНФИГУРАЦИИ: %s", state.getDescription().toUpperCase(Locale.US)));
+        StringBuilder status = new StringBuilder("СТАТУС КОНФИГУРАЦИИ: ")
+                .append(state.getDescription().toUpperCase(Locale.getDefault()));
+        if (state == ConfigSyncState.APPLIED && currentConfig.getAppliedVersion() > 0) {
+            status.append(" (ВЕРСИЯ ").append(currentConfig.getAppliedVersion()).append(")");
+        } else if (state == ConfigSyncState.PENDING && currentConfig.getConfigVersion() > 0) {
+            status.append(" (ВЕРСИЯ ").append(currentConfig.getConfigVersion()).append(", УСТРОЙСТВО НЕ ПОДТВЕРДИЛО)");
+        } else if (state == ConfigSyncState.ERROR && currentConfig.getSyncError() != null) {
+            status.append(": ").append(currentConfig.getSyncError().toUpperCase(Locale.getDefault()));
+        }
+        textConfigSyncStatus.setText(status.toString());
 
         int bgAttr;
         switch (state) {
@@ -323,7 +370,9 @@ public class DeviceConfigFragment extends Fragment {
 
     private void applyAndTransmitConfig() {
         try {
-            currentConfig.setDeviceSerial(Long.parseLong(editDeviceSerial.getText().toString().trim()));
+            long typedSerial = Long.parseLong(editDeviceSerial.getText().toString().trim());
+            boolean serialChanged = typedSerial != currentConfig.getDeviceSerial();
+            currentConfig.setDeviceSerial(typedSerial);
             currentConfig.setUserId(Long.parseLong(editUserId.getText().toString().trim()));
             int periodSec = Integer.parseInt(editPeriodSec.getText().toString().trim());
             if (!DeviceConfigModel.isValidTelemetryPeriod(periodSec)) {
@@ -353,17 +402,31 @@ public class DeviceConfigFragment extends Fragment {
             currentConfig.setNetworkRoot(editNetworkRoot.getText().toString().trim());
             currentConfig.setHierarchyPath(editHierarchyPath.getText().toString().trim());
 
-            viewModel.saveAndTransmitDeviceConfig(currentConfig);
+            String invalid = currentConfig.validationError();
+            if (invalid != null) {
+                throw new IllegalArgumentException(invalid);
+            }
 
+            // «Применено» после этого появится только по ответу устройства; до него статус — «ожидает применения»
             currentConfig.setSyncState(ConfigSyncState.PENDING);
             updateSyncStatusUI(ConfigSyncState.PENDING);
-            Toast.makeText(requireContext(),
-                    "КОНФИГУРАЦИЯ СОХРАНЕНА В БД (ОЖИДАЕТ ПОДТВЕРЖДЕНИЯ ОТ ТЕРМИНАЛА [" + currentConfig.getDeviceSerial() + "])",
-                    Toast.LENGTH_LONG).show();
+            viewModel.saveAndTransmitDeviceConfig(currentConfig, result -> {
+                if (!isAdded()) return;
+                if (result.saved && serialChanged) {
+                    // Статус «Применено» приходит по записи этого устройства: после сохранения экран следует за введённым номером
+                    observePersistedConfig();
+                }
+                if (!result.saved) {
+                    currentConfig.setSyncState(ConfigSyncState.CONFIGURATION_REQUIRED);
+                    updateSyncStatusUI(ConfigSyncState.CONFIGURATION_REQUIRED);
+                }
+                Toast.makeText(requireContext(), result.message, Toast.LENGTH_LONG).show();
+            });
 
         } catch (Exception e) {
-            currentConfig.setSyncState(ConfigSyncState.ERROR);
-            updateSyncStatusUI(ConfigSyncState.ERROR);
+            // Ввод не принят и не сохранён: это не ответ устройства, поэтому не ERROR, а «требует обновления»
+            currentConfig.setSyncState(ConfigSyncState.CONFIGURATION_REQUIRED);
+            updateSyncStatusUI(ConfigSyncState.CONFIGURATION_REQUIRED);
             Toast.makeText(requireContext(), "ОШИБКА ВВОДА ПАРАМЕТРОВ: " + e.getMessage(), Toast.LENGTH_SHORT).show();
         }
     }
