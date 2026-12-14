@@ -390,6 +390,21 @@ public class EnrollmentIssuerTest {
         assertEquals(SubordinateRegistrar.Status.NO_PARENT, out.get().getStatus());
     }
 
+    @Test
+    public void registerIssuedInANetworkWithoutTheOwnerNodeCreatesItAndAddsTheFighter() throws Exception {
+        // D-2: в только что созданной сети узла владельца нет; код бойцу всё равно должен внести его в состав
+        hierarchy.removeNode(hierarchy.findNodeByUserId(42L).getId());
+        assertNull(hierarchy.findNodeByUserId(42L));
+        IssuedCode issued = issuer.issue(1002L, FIGHTER_SERIAL, Role.FIGHTER, "21A0");
+        AtomicReference<SubordinateRegistrar.Outcome> out = new AtomicReference<>();
+
+        EnrollmentIssuer.registerIssued(issued, hierarchy, new Mes2TestKit.FakeDeviceRegistrar(), out::set);
+
+        assertEquals(SubordinateRegistrar.Status.ADDED, out.get().getStatus());
+        assertNotNull(hierarchy.findNodeByUserId(42L));
+        assertTrue(hierarchy.isSubordinate(42L, 1002L));
+    }
+
     // JUnit 4.13 не имеет assertDoesNotThrow: маленькая замена с возвращаемым значением
     private interface ThrowingSupplier<T> {
         T get() throws Exception;

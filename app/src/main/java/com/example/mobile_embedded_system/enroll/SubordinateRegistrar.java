@@ -82,7 +82,13 @@ public final class SubordinateRegistrar {
             done.accept(new Outcome(Status.USER_EXISTS, null, null));
             return;
         }
-        Long parentId = parentNodeId != null ? parentNodeId : ownNodeId();
+        Long parentId;
+        try {
+            parentId = parentNodeId != null ? parentNodeId : ownNodeId();
+        } catch (SecurityException e) {
+            done.accept(new Outcome(Status.NOT_ALLOWED, null, null));
+            return;
+        }
         if (parentId == null || hierarchy.findNodeById(parentId) == null) {
             done.accept(new Outcome(Status.NO_PARENT, null, null));
             return;
@@ -107,9 +113,9 @@ public final class SubordinateRegistrar {
         });
     }
 
+    /** Узел владельца; в сети, где его ещё нет, создаётся (D-2), если роль может править дерево. */
     private Long ownNodeId() {
-        Long self = hierarchy.getSelfUserId();
-        HierarchyNode own = self == null ? null : hierarchy.findNodeByUserId(self);
+        HierarchyNode own = hierarchy.ensureOwnNode();
         return own == null ? null : own.getId();
     }
 }

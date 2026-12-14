@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -432,6 +433,67 @@ public class UnitHierarchyManagerTest {
         assertEquals("mesh-b", m.getCurrentNetworkId());
         assertEquals(1, m.getRootNodes().size());
         assertEquals(3, m.getAllUnitUserIds().size());
+    }
+
+    private static UnitHierarchyManager ownerInEmptyNewNetwork(FakeSubjectDao dao) {
+        UnitHierarchyManager m = UnitHierarchyManager.detached(dao, Runnable::run);
+        m.attachSelf(42L, "mesh-a");
+        m.selectNetwork("test-c");
+        return m;
+    }
+
+    @Test
+    public void newNetworkStartsEmptyAndOwnNodeAppearsOnDemand() {
+        UnitHierarchyManager m = ownerInEmptyNewNetwork(new FakeSubjectDao());
+        assertNull("выбор сети узла владельца не создаёт", m.findNodeByUserId(42L));
+
+        HierarchyNode own = m.ensureOwnNode();
+
+        assertNotNull(own);
+        assertEquals(Long.valueOf(42L), own.getUserId());
+        assertNull(own.getParentId());
+        assertSame("повторный вызов не плодит узлы", own, m.ensureOwnNode());
+        HierarchyNode soldier = m.addNode("Боец [1002]", HierarchyNode.NodeType.SOLDIER, own.getId(), 1002L);
+        assertTrue("боец под узлом владельца подчинён ему", m.isSubordinate(42L, soldier.getUserId()));
+    }
+
+    @Test
+    public void ownNodeInANewNetworkIsPersistedWithTheNetwork() {
+        FakeSubjectDao dao = new FakeSubjectDao();
+        UnitHierarchyManager m = ownerInEmptyNewNetwork(dao);
+        HierarchyNode own = m.ensureOwnNode();
+        assertNotNull(dao.findById(String.valueOf(own.getId())));
+        assertEquals("test-c", dao.findById(String.valueOf(own.getId())).networkId);
+    }
+
+    @Test
+    public void ownNodeIsNotCreatedWhileTheTreeIsStillLoading() {
+        List<Runnable> queue = new ArrayList<>();
+        UnitHierarchyManager m = UnitHierarchyManager.detached(new FakeSubjectDao(), queue::add);
+        m.attachSelf(42L, "mesh-a");
+
+        assertNull("загрузка из БД не закончена: узел, дописанный сейчас, затёр бы сохранённое", m.ensureOwnNode());
+        assertTrue(m.getRootNodes().isEmpty());
+
+        for (Runnable r : new ArrayList<>(queue)) {
+            r.run();
+        }
+        assertNotNull("после загрузки узел есть", m.findNodeByUserId(42L));
+        assertSame(m.findNodeByUserId(42L), m.ensureOwnNode());
+    }
+
+    @Test
+    public void ownNodeIsNotCreatedWithoutAnOwnerOrWithoutEditRights() {
+        assertNull(UnitHierarchyManager.detached(null, null).ensureOwnNode());
+
+        UnitHierarchyManager m = ownerInEmptyNewNetwork(new FakeSubjectDao());
+        m.setEditPermission(() -> false);
+        try {
+            m.ensureOwnNode();
+            fail("роль без права правки не создаёт узел");
+        } catch (SecurityException expected) {
+            assertTrue(m.getRootNodes().isEmpty());
+        }
     }
 
     @Test

@@ -280,8 +280,14 @@ public class HierarchyFragment extends Fragment {
         } catch (NumberFormatException e) {
             userId = -1L;
         }
-        HierarchyNode owner = hierarchyManager.getSelfUserId() == null ? null
-                : hierarchyManager.findNodeByUserId(hierarchyManager.getSelfUserId());
+        HierarchyNode owner;
+        try {
+            // В только что созданной сети узла владельца ещё нет: он появляется с первым бойцом (D-2).
+            owner = hierarchyManager.ensureOwnNode();
+        } catch (SecurityException e) {
+            Toast.makeText(requireContext(), "ПРАВКА ИЕРАРХИИ ЗАПРЕЩЕНА", Toast.LENGTH_LONG).show();
+            return null;
+        }
         String error = null;
         if (userId <= 0) {
             error = "userId бойца — положительное число";

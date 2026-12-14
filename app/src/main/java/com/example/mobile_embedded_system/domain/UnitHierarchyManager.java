@@ -55,6 +55,8 @@ public class UnitHierarchyManager {
     private BooleanSupplier editPermission;
     /** true для {@link #detached}: пока нет владельца, дерево по умолчанию не строится. */
     private boolean ownerRequired;
+    /** Дерево текущей сети уже построено (из БД или по умолчанию); пока идёт загрузка из БД, false. */
+    private boolean loaded;
 
     public UnitHierarchyManager() {
         this(null, null);
@@ -104,6 +106,7 @@ public class UnitHierarchyManager {
         selfUserId = null;
         seedNetworkId = LEGACY_SEED_NETWORK;
         ++loadGeneration;
+        loaded = false;
         rootNodes.clear();
     }
 
@@ -194,6 +197,7 @@ public class UnitHierarchyManager {
     public synchronized void selectNetwork(String networkId) {
         currentNetworkId = networkId;
         rootNodes.clear();
+        loaded = false;
         long generation = ++loadGeneration;
         executor.execute(() -> {
             List<SubjectEntity> subjects;
@@ -359,6 +363,27 @@ public class UnitHierarchyManager {
                 queueSnapshot();
             }
         }
+        loaded = true;
+    }
+
+    /**
+     * Узел владельца в текущей сети; если его нет, создаёт корневой (D-2: в только что созданной сети дерево
+     * пусто, и без своего узла командир не мог ни добавить бойца, ни выпустить ему код). Вызывается только
+     * действием правки (добавить бойца, выпустить код), а не при выборе сети: чужую сеть своим узлом не засоряем.
+     * До конца загрузки из БД ничего не создаёт: узел, дописанный раньше времени, затёр бы сохранённое дерево.
+     *
+     * @return узел владельца или null, если владельца нет или дерево ещё грузится
+     * @throws SecurityException если роль не позволяет править иерархию
+     */
+    public synchronized HierarchyNode ensureOwnNode() {
+        if (selfUserId == null || !loaded) {
+            return null;
+        }
+        HierarchyNode own = findNodeByUserId(selfUserId);
+        if (own != null) {
+            return own;
+        }
+        return addNode("Боец [" + selfUserId + "]", HierarchyNode.NodeType.SOLDIER, null, selfUserId);
     }
 
     public synchronized boolean isDescendant(long ancestorId, long checkId) {
