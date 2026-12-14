@@ -226,7 +226,7 @@ public class TelemetryViewModel extends AndroidViewModel {
     private volatile String lastClientId;
     private volatile BrokerSecurity lastBrokerSecurity;
     private final MutableLiveData<LinkMode> linkModeLive = new MutableLiveData<>(LinkMode.MOCK);
-    private boolean standAutostartClaimed = false;
+    private boolean initialLinkClaimed = false;
 
     // Состав сети грузится из БД асинхронно; пока он не загружен, имитатор не пишет данных.
     private volatile boolean rosterReady = false;
@@ -298,9 +298,9 @@ public class TelemetryViewModel extends AndroidViewModel {
             bindEnrollment();
             markRosterLoading();
             prewarmUserSerialCache(enrollment.getNetworkId());
-            // Единственный запуск генератора на жизнь ViewModel; ViewModel общий для всех вкладок
-            // (ViewModelProvider(requireActivity())), поэтому второго генератора быть не может.
-            startMockMode();
+            // Генератор здесь не запускается: до выбора связи (карта делает его один раз, claimInitialLink) он
+            // писал бы строки в записи реальных участников, и после перезапуска они перекрывали бы принятые
+            // кадры (Р-12, D-1).
         }
     }
 
@@ -537,16 +537,16 @@ public class TelemetryViewModel extends AndroidViewModel {
     }
 
     /**
-     * Автозапуск MQTT стенда выполняется один раз на жизнь ViewModel: возврат на вкладку «Карта»
-     * или пересоздание экрана не должны каждый раз гасить имитатор и переподключать брокер.
+     * Начальный выбор связи (MQTT стенда или имитатор) делается один раз на жизнь ViewModel: возврат на вкладку
+     * «Карта» или пересоздание экрана не должны каждый раз гасить имитатор и переподключать брокер.
      *
      * @return true только при первом вызове
      */
-    public boolean claimStandAutostart() {
-        if (standAutostartClaimed) {
+    public boolean claimInitialLink() {
+        if (initialLinkClaimed) {
             return false;
         }
-        standAutostartClaimed = true;
+        initialLinkClaimed = true;
         return true;
     }
 

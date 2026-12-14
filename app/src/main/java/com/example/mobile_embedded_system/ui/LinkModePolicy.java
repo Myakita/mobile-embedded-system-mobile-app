@@ -25,6 +25,11 @@ public final class LinkModePolicy {
     private LinkModePolicy() {
     }
 
+    /** Что запускается при первом показе карты: MQTT стенда, если его конфигурация лежит рядом, иначе имитатор. */
+    public static TapAction initialLink(boolean standBrokerConfigured) {
+        return standBrokerConfigured ? TapAction.START_MQTT : TapAction.START_MOCK;
+    }
+
     public static TapAction onBadgeTap(LinkMode mode, ConnectionState state) {
         if (mode == null || mode == LinkMode.MOCK) {
             return TapAction.START_MQTT;

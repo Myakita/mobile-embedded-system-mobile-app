@@ -37,4 +37,10 @@ public class LinkModePolicyTest {
     public void unknownModeIsTreatedAsSimulator() {
         assertEquals(TapAction.START_MQTT, LinkModePolicy.onBadgeTap(null, null));
     }
+
+    @Test
+    public void firstShowOfTheMapPicksStandMqttOrTheSimulator() {
+        assertEquals(TapAction.START_MQTT, LinkModePolicy.initialLink(true));
+        assertEquals(TapAction.START_MOCK, LinkModePolicy.initialLink(false));
+    }
 }

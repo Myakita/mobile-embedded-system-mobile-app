@@ -299,10 +299,16 @@ public class MapFragment extends Fragment implements OnMapReadyCallback {
             return true;
         });
 
-        // Тестовый стенд: если рядом лежит конфигурация брокера, сразу включаем MQTT с ней.
+        // Тестовый стенд: если рядом лежит конфигурация брокера, сразу включаем MQTT с ней; иначе имитатор.
+        // Выбор делается один раз и здесь, а не в конструкторе ViewModel: до него имитатор писал бы данные
+        // в записи реальных участников (Р-12).
         standBroker = loadStandBroker();
-        if (standBroker != null && viewModel.claimStandAutostart()) {
-            startMqtt();
+        if (viewModel.claimInitialLink()) {
+            if (LinkModePolicy.initialLink(standBroker != null) == LinkModePolicy.TapAction.START_MQTT) {
+                startMqtt();
+            } else {
+                viewModel.startMockMode();
+            }
         }
 
         containerUnitButtons = requireView().findViewById(R.id.containerUnitButtons);
